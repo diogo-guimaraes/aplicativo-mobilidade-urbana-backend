@@ -34,6 +34,14 @@ class FilaDespachoService
     // quantos candidatos mais próximos têm a pontuação calculada por vez
     private const CANDIDATOS_AVALIADOS = 30;
 
+    // as taxas de um motorista não mudam durante uma consulta de chamadas; sem
+    // guardá-las, cada corrida refazia as contas de todos os candidatos
+    // (corridas × candidatos consultas ao banco)
+    private const MEMORIA_DAS_TAXAS_SEGUNDOS = 15;
+
+    /** @var array<int, array{em: int, taxas: array<string, int>}> */
+    private array $taxasEmMemoria = [];
+
     // chance (%) de um motorista simulado aceitar a chamada que recebe
     public const CHAVE_ACEITACAO_SIMULADA = 'despacho.simulacao.aceitacao';
 
@@ -319,6 +327,24 @@ class FilaDespachoService
     }
 
     /**
+     * @return array{taxa_aceitacao: int, taxa_finalizacao: int, aceitas: int, recusadas: int, finalizadas: int, canceladas: int}
+     */
+    private function taxasDoMotorista(int $motoristaId): array
+    {
+        $agora = now()->getTimestamp();
+        $guardada = $this->taxasEmMemoria[$motoristaId] ?? null;
+
+        if ($guardada !== null && $agora - $guardada['em'] < self::MEMORIA_DAS_TAXAS_SEGUNDOS) {
+            return $guardada['taxas'];
+        }
+
+        $taxas = $this->taxas->taxas($motoristaId);
+        $this->taxasEmMemoria[$motoristaId] = ['em' => $agora, 'taxas' => $taxas];
+
+        return $taxas;
+    }
+
+    /**
      * Candidatos da corrida, do melhor para o pior. Entra quem está online, dentro
      * do raio de busca, livre (sem corrida, sem outra chamada tocando, fora da
      * pausa) e acima dos filtros mínimos da gestão.
@@ -390,7 +416,7 @@ class FilaDespachoService
             ->map(function ($linha) use ($regras, $notas, $quentes, $tamanho, $raio, $somaPesos) {
                 $id = (int) $linha->motorista_id;
                 $nota = (float) ($notas[$id]['nota'] ?? ReputacaoService::notaBase());
-                $taxas = $this->taxas->taxas($id);
+                $taxas = $this->taxasDoMotorista($id);
 
                 $fatores = [
                     'proximidade' => max(0.0, 1 - $linha->distancia / max($raio, 0.1)),
