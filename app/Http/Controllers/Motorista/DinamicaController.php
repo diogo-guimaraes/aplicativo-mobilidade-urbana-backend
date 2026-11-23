@@ -32,15 +32,20 @@ class DinamicaController extends Controller
                 'modo' => null,
                 'raio_metros' => $this->dinamica->tamanhoCelula(),
                 'regioes' => [],
+                'clusters' => [],
                 'demandas' => [],
             ]);
         }
+
+        $regioes = $this->dinamica->regioesParaMapa($cidade);
 
         return response()->json([
             'ativa' => true,
             'modo' => $cidade->modo,
             'raio_metros' => $this->dinamica->tamanhoCelula(),
-            'regioes' => $this->dinamica->regioesParaMapa($cidade),
+            'multiplicador_maximo' => $cidade->escala(),
+            'regioes' => $regioes,
+            'clusters' => $this->dinamica->clustersParaMapa($regioes, $cidade),
             'demandas' => $this->dinamica->demandaParaMapa($cidade),
             'atualizado_em' => now()->toIso8601String(),
         ]);

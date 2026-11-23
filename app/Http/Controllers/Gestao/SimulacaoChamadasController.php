@@ -23,13 +23,23 @@ class SimulacaoChamadasController extends Controller
             'motoristas_online' => 'sometimes|integer|between:0,4000',
             'motorista_foco_id' => 'nullable|integer|exists:motoristas,id',
             'cenario' => ['nullable', 'string', Rule::in(array_keys(SimulacaoChamadasService::CENARIOS))],
+            'nivel_demanda' => ['nullable', 'string', Rule::in(array_keys(SimulacaoChamadasService::NIVEIS_DE_DEMANDA))],
         ]);
 
         return $this->responder(fn () => $this->simulacao->preparar(
             (int) ($dados['motoristas_online'] ?? 300),
             $dados['motorista_foco_id'] ?? null,
             $dados['cenario'] ?? null,
+            $dados['nivel_demanda'] ?? null,
         ));
+    }
+
+    /** Os níveis de demanda do mapa, para os botões do painel. */
+    public function niveis(): JsonResponse
+    {
+        return response()->json(collect(SimulacaoChamadasService::NIVEIS_DE_DEMANDA)
+            ->map(fn (array $nivel, string $chave) => ['chave' => $chave, 'nome' => $nivel['nome'], 'descricao' => $nivel['descricao']])
+            ->values());
     }
 
     /** Os cenários de despacho para o painel mostrar e preencher a simulação. */

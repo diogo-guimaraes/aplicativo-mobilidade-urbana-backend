@@ -242,6 +242,102 @@ class DinamicaService
     }
 
     /**
+     * Agrupa as regiões vizinhas (6 vizinhos da grade) em blocos, para o app
+     * mostrar um selo por bloco, com o menor e o maior valor dele.
+     *
+     * @param  list<array<string, mixed>>  $regioes  saída de regioesParaMapa
+     * @return list<array<string, mixed>>
+     */
+    public function clustersParaMapa(array $regioes, DinamicaCidade $cidade): array
+    {
+        $porCelula = [];
+
+        foreach ($regioes as $regiao) {
+            $porCelula[$regiao['celula']] = $regiao;
+        }
+
+        $visitadas = [];
+        $clusters = [];
+
+        foreach (array_keys($porCelula) as $inicio) {
+            if (isset($visitadas[$inicio])) {
+                continue;
+            }
+
+            // busca em largura nas células vizinhas que também têm dinâmico
+            $fila = [$inicio];
+            $visitadas[$inicio] = true;
+            $celulas = [];
+
+            while ($fila !== []) {
+                $atual = array_shift($fila);
+                $celulas[] = $atual;
+
+                [$q, $r] = GradeHexagonal::daChave($atual);
+
+                foreach (GradeHexagonal::vizinhas($q, $r) as $vizinha) {
+                    if (isset($porCelula[$vizinha]) && ! isset($visitadas[$vizinha])) {
+                        $visitadas[$vizinha] = true;
+                        $fila[] = $vizinha;
+                    }
+                }
+            }
+
+            $clusters[] = $this->descreverCluster(count($clusters) + 1, $celulas, $porCelula, $cidade);
+        }
+
+        return $clusters;
+    }
+
+    /**
+     * @param  list<string>  $celulas
+     * @param  array<string, array<string, mixed>>  $porCelula
+     * @return array<string, mixed>
+     */
+    private function descreverCluster(int $indice, array $celulas, array $porCelula, DinamicaCidade $cidade): array
+    {
+        $membros = array_map(fn (string $celula) => $porCelula[$celula], $celulas);
+        $multiplicadores = array_map(fn (array $m) => (float) $m['multiplicador'], $membros);
+        $valores = array_map(fn (array $m) => (float) $m['valor_adicional'], $membros);
+
+        $latitude = array_sum(array_column($membros, 'latitude')) / count($membros);
+        $longitude = array_sum(array_column($membros, 'longitude')) / count($membros);
+
+        // o selo fica no centro da própria área: a célula mais perto da média
+        $central = collect($membros)->sortBy(
+            fn (array $m) => ($m['latitude'] - $latitude) ** 2 + ($m['longitude'] - $longitude) ** 2
+        )->first();
+
+        $porMultiplicador = $cidade->modo === DinamicaCidade::MODO_MULTIPLICADOR;
+        $minimo = $porMultiplicador ? min($multiplicadores) : min($valores);
+        $maximo = $porMultiplicador ? max($multiplicadores) : max($valores);
+
+        return [
+            'id' => 'c'.$indice,
+            'celulas' => $celulas,
+            'latitude' => $central['latitude'],
+            'longitude' => $central['longitude'],
+            'min_multiplicador' => min($multiplicadores),
+            'max_multiplicador' => max($multiplicadores),
+            'min_valor' => min($valores),
+            'max_valor' => max($valores),
+            'rotulo' => $this->rotuloDoIntervalo($minimo, $maximo, $porMultiplicador),
+        ];
+    }
+
+    /** "1,1x-1,4x", ou só "1,5x" quando o menor e o maior são iguais. */
+    private function rotuloDoIntervalo(float $minimo, float $maximo, bool $porMultiplicador): string
+    {
+        $formatar = fn (float $valor) => $porMultiplicador
+            ? number_format($valor, 1, ',', '').'x'
+            : '+R$'.number_format($valor, 2, ',', '');
+
+        return $formatar($minimo) === $formatar($maximo)
+            ? $formatar($minimo)
+            : $formatar($minimo).'-'.$formatar($maximo);
+    }
+
+    /**
      * Motoristas livres por hexágono, dentro do raio da cidade.
      *
      * @return array<string, int>

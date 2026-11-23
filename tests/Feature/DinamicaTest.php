@@ -245,6 +245,38 @@ it('o motorista vê só as regiões da própria cidade e só com o recurso ligad
         ->assertJsonCount(0, 'regioes');
 });
 
+it('o mapa agrupa as regiões vizinhas num bloco só, com o menor e o maior multiplicador', function () {
+    $cidade = cidadeDinamica();
+    [$q, $r] = GradeHexagonal::celulaDe(PV_LAT, PV_LNG, 600);
+    [$qVizinha, $rVizinha] = GradeHexagonal::daChave(GradeHexagonal::vizinhas($q, $r)[0]);
+
+    // duas células coladas (1,1x e 1,4x) e uma isolada, longe delas (2,0x)
+    foreach ([[$q, $r, 1.1], [$qVizinha, $rVizinha, 1.4], [$q + 10, $r, 2.0]] as [$cq, $cr, $multiplicador]) {
+        [$latitude, $longitude] = GradeHexagonal::centroDe($cq, $cr, 600);
+
+        DinamicaRegiao::create([
+            'cidade_id' => $cidade->cidade_id,
+            'celula' => GradeHexagonal::chave($cq, $cr),
+            'latitude' => $latitude,
+            'longitude' => $longitude,
+            'multiplicador' => $multiplicador,
+            'expira_em' => now()->addMinutes(5),
+        ]);
+    }
+
+    $motorista = Motorista::factory()->create(['status' => 'ativo', 'cidade_id' => $cidade->cidade_id]);
+    $resposta = $this->actingAs($motorista, 'motoristas')
+        ->getJson('/api/motorista/me/dinamica')
+        ->assertOk()
+        ->assertJsonCount(3, 'regioes')
+        ->assertJsonCount(2, 'clusters')
+        ->assertJsonPath('multiplicador_maximo', 3);
+
+    $rotulos = collect($resposta->json('clusters'))->pluck('rotulo')->sort()->values()->all();
+
+    expect($rotulos)->toBe(['1,1x-1,4x', '2,0x']);
+});
+
 it('o gestor liga a dinâmica, mas só com o centro da cidade informado', function () {
     $token = dinamicaGestorToken();
     $cidade = portoVelho();

@@ -43,8 +43,40 @@ class SimulacaoChamadasService
 
     private const CHAVE_EVENTOS = 'simulacao_chamadas.eventos';
 
+    private const CHAVE_NIVEL = 'simulacao_chamadas.nivel_demanda';
+
     // quantas regiões quentes ao mesmo tempo, no máximo
     private const MAXIMO_DE_EVENTOS = 6;
+
+    // força da demanda em cada anel de hexágonos em volta do centro do evento
+    private const FATOR_DOS_ANEIS = [1.0, 0.75, 0.5];
+
+    /**
+     * Níveis de demanda do mapa do motorista. Cada evento vira uma mancha de
+     * hexágonos (o centro e `aneis` voltas em volta, cada volta mais fraca), e a
+     * demanda do centro é `fracao` do teto do dinâmico: de 0 a 1 na escala do
+     * mapa. Abaixo de 0,5 não há dinâmico (o mínimo padrão é metade do teto);
+     * acima disso ele surge onde faltam motoristas.
+     *
+     * @var array<string, array{nome: string, descricao: string, eventos: array{0: int, 1: int}, aneis: int, fracao: array{0: float, 1: float}, duracao: array{0: int, 1: int}}>
+     */
+    public const NIVEIS_DE_DEMANDA = [
+        'limpo' => [
+            'nome' => 'Mapa limpo',
+            'descricao' => 'Demanda muito baixa ou normal: poucos passageiros pedindo, sem mancha no mapa.',
+            'eventos' => [0, 0], 'aneis' => 0, 'fracao' => [0.0, 0.0], 'duracao' => [10, 10],
+        ],
+        'concentracao' => [
+            'nome' => 'Início de concentração',
+            'descricao' => 'Algumas manchas amarelas: movimento moderado, com chance razoável de tocar corrida.',
+            'eventos' => [2, 3], 'aneis' => 1, 'fracao' => [0.3, 0.45], 'duracao' => [14, 24],
+        ],
+        'pesada' => [
+            'nome' => 'Demanda pesada',
+            'descricao' => 'Manchas grandes em amarelo e âmbar, com bonequinhos no núcleo: muitas solicitações ao mesmo tempo.',
+            'eventos' => [4, 6], 'aneis' => 2, 'fracao' => [0.7, 1.0], 'duracao' => [14, 24],
+        ],
+    ];
 
     /**
      * Cenários de despacho: o que muda para o motorista em foco é quantas
@@ -98,9 +130,15 @@ class SimulacaoChamadasService
      *
      * @return array<string, mixed>
      */
-    public function preparar(int $motoristasOnline, ?int $motoristaFocoId = null, ?string $cenario = null): array
+    public function preparar(int $motoristasOnline, ?int $motoristaFocoId = null, ?string $cenario = null, ?string $nivelDemanda = null): array
     {
         $this->exigirAmbienteDeTeste();
+
+        if (isset(self::NIVEIS_DE_DEMANDA[$nivelDemanda])) {
+            Cache::put(self::CHAVE_NIVEL, $nivelDemanda, now()->addHours(6));
+        } else {
+            Cache::forget(self::CHAVE_NIVEL);
+        }
 
         $cidade = $this->cidade();
         $config = DinamicaCidade::query()->firstOrNew(['cidade_id' => $cidade->id]);
@@ -225,39 +263,53 @@ class SimulacaoChamadasService
         $tamanho = $this->dinamica->tamanhoCelula();
         $celulaDoBairro = fn (int $indice): string => GradeHexagonal::chaveDe(BairrosPortoVelho::TODOS[$indice][1], BairrosPortoVelho::TODOS[$indice][2], $tamanho);
 
-        $eventos = $this->atualizarEventos($numero, $config, $foco, $focoPercentual, $celulaDoBairro);
+        $nivel = self::NIVEIS_DE_DEMANDA[Cache::get(self::CHAVE_NIVEL)] ?? null;
+        $eventos = $this->atualizarEventos($numero, $config, $foco, $focoPercentual, $celulaDoBairro, $nivel);
 
         $motoristas = $this->dinamica->motoristasLivresPorCelula($config);
         $abertos = $this->dinamica->pedidosAbertosPorCelula($config);
         $dosPedidosDaSimulacao = $this->pedidosDaSimulacaoPorCelula($tamanho);
 
+        // a meta de pedidos de cada célula: o maior valor entre os eventos que a alcançam
+        $metas = [];
+
+        foreach ($eventos as $evento) {
+            $razaoDoEvento = $evento['pico'] * $this->envelope($numero, $evento);
+
+            foreach ($this->celulasDoEvento($evento, $celulaDoBairro, $nivel['aneis'] ?? 0) as $alvo) {
+                $oferta = max($this->dinamica->ofertaDaCelula($motoristas, $alvo['celula']), 1);
+                $razao = $razaoDoEvento * $alvo['fator'];
+                $meta = $razao <= 0 ? 0 : max((int) ceil($razao * $oferta), (int) $config->pedidos_minimos + 1);
+
+                if (! isset($metas[$alvo['celula']]) || $meta > $metas[$alvo['celula']]['meta']) {
+                    $metas[$alvo['celula']] = ['meta' => $meta, 'alvo' => $alvo];
+                }
+            }
+        }
+
         $necessidades = [];
         $cancelados = 0;
 
-        foreach ($eventos as $evento) {
-            $celula = $celulaDoBairro($evento['bairro']);
-            $oferta = max($this->dinamica->ofertaDaCelula($motoristas, $celula), 1);
-            $razao = $evento['pico'] * $this->envelope($numero, $evento);
-            $meta = $razao <= 0 ? 0 : max((int) ceil($razao * $oferta), (int) $config->pedidos_minimos + 1);
+        foreach ($metas as $celula => $dados) {
             $atuais = $abertos[$celula] ?? 0;
 
-            if ($atuais < $meta) {
-                $necessidades[] = ['bairro' => $evento['bairro'], 'quantidade' => $meta - $atuais];
-            } elseif ($atuais > $meta) {
+            if ($atuais < $dados['meta']) {
+                $necessidades[] = ['alvo' => $dados['alvo'], 'quantidade' => $dados['meta'] - $atuais];
+            } elseif ($atuais > $dados['meta']) {
                 // a demanda do evento caiu: os pedidos mais antigos da simulação desistem
-                $cancelados += $this->cancelar(array_slice($dosPedidosDaSimulacao[$celula] ?? [], 0, $atuais - $meta));
+                $cancelados += $this->cancelar(array_slice($dosPedidosDaSimulacao[$celula] ?? [], 0, $atuais - $dados['meta']));
             }
         }
 
         // procura de fundo: uns poucos pedidos soltos em qualquer bairro (um dinâmico
-        // leve também pode brotar daí, como na cidade de verdade)
-        $celulasDosEventos = array_map(fn (array $e) => $celulaDoBairro($e['bairro']), $eventos);
+        // leve também pode brotar daí, como na cidade de verdade); no mapa limpo, nenhum
+        $celulasDosEventos = array_keys($metas);
 
-        for ($i = 0, $fundo = mt_rand(2, 5); $i < $fundo; $i++) {
+        for ($i = 0, $fundo = $nivel === null ? mt_rand(2, 5) : ($nivel['eventos'][1] === 0 ? 0 : mt_rand(2, 5)); $i < $fundo; $i++) {
             $bairro = $this->sortearBairro();
 
             if (! in_array($celulaDoBairro($bairro), $celulasDosEventos, true)) {
-                $necessidades[] = ['bairro' => $bairro, 'quantidade' => 1];
+                $necessidades[] = ['alvo' => $this->alvoDoBairro($bairro, $tamanho), 'quantidade' => 1];
             }
         }
 
@@ -369,6 +421,7 @@ class SimulacaoChamadasService
 
         return [
             'rodada' => $numero,
+            'nivel_demanda' => Cache::get(self::CHAVE_NIVEL),
             'pedidos_abertos' => $abertas->count(),
             'motoristas_online' => DB::table('status_buscas')->where('disponivel', true)->count(),
             'por_bairro' => collect($porBairro)->take(15)->map(fn ($total, $nome) => ['bairro' => $nome, 'pedidos' => $total])->values()->all(),
@@ -395,18 +448,21 @@ class SimulacaoChamadasService
      * @param  callable(int): string  $celulaDoBairro
      * @return list<array{bairro: int, inicio: int, duracao: int, pico: float}>
      */
-    private function atualizarEventos(int $numero, DinamicaCidade $config, ?object $foco, int $focoPercentual, callable $celulaDoBairro): array
+    private function atualizarEventos(int $numero, DinamicaCidade $config, ?object $foco, int $focoPercentual, callable $celulaDoBairro, ?array $nivel = null): array
     {
         $eventos = array_values(array_filter(
             Cache::get(self::CHAVE_EVENTOS, []),
             fn (array $e) => $numero < $e['inicio'] + $e['duracao'],
         ));
 
-        $novos = match (true) {
-            $eventos === [] => mt_rand(2, 3),
-            mt_rand(1, 100) <= 55 => [1, 1, 1, 1, 1, 1, 2, 2, 2, 3][mt_rand(0, 9)],
-            default => 0,
-        };
+        // com um nível de demanda escolhido, o número de regiões quentes é o do nível
+        $novos = $nivel !== null
+            ? max(mt_rand($nivel['eventos'][0], $nivel['eventos'][1]) - count($eventos), 0)
+            : match (true) {
+                $eventos === [] => mt_rand(2, 3),
+                mt_rand(1, 100) <= 55 => [1, 1, 1, 1, 1, 1, 2, 2, 2, 3][mt_rand(0, 9)],
+                default => 0,
+            };
         $novos = min($novos, self::MAXIMO_DE_EVENTOS - count($eventos));
 
         $razaoMinima = (float) $config->razao_minima;
@@ -431,12 +487,17 @@ class SimulacaoChamadasService
                 continue;
             }
 
+            $sorte = mt_rand() / mt_getrandmax();
+
             $eventos[] = [
                 'bairro' => $bairro,
                 'inicio' => $numero,
-                'duracao' => mt_rand(6, 16),
+                'duracao' => $nivel !== null ? mt_rand($nivel['duracao'][0], $nivel['duracao'][1]) : mt_rand(6, 16),
                 // pedidos por motorista livre no auge: de logo acima do mínimo do dinâmico até um pouco além do teto
-                'pico' => round($razaoMinima * 1.1 + mt_rand() / mt_getrandmax() * ($razaoMaxima * 1.2 - $razaoMinima * 1.1), 2),
+                // (com um nível de demanda, uma fração do teto, para o mapa ficar no nível escolhido)
+                'pico' => $nivel !== null
+                    ? round($razaoMaxima * ($nivel['fracao'][0] + $sorte * ($nivel['fracao'][1] - $nivel['fracao'][0])), 2)
+                    : round($razaoMinima * 1.1 + $sorte * ($razaoMaxima * 1.2 - $razaoMinima * 1.1), 2),
             ];
         }
 
@@ -463,8 +524,8 @@ class SimulacaoChamadasService
     /**
      * Reduz as necessidades da rodada ao teto de pedidos novos, na proporção.
      *
-     * @param  list<array{bairro: int, quantidade: int}>  $necessidades
-     * @return list<int> um índice de bairro por pedido, embaralhado
+     * @param  list<array{alvo: array{bairro: int, q: int, r: int}, quantidade: int}>  $necessidades
+     * @return list<array{bairro: int, q: int, r: int}> uma célula de origem por pedido, embaralhada
      */
     private function escalar(array $necessidades, int $teto): array
     {
@@ -478,7 +539,7 @@ class SimulacaoChamadasService
                 : $necessidade['quantidade'];
 
             for ($i = 0; $i < $cota; $i++) {
-                $lista[] = $necessidade['bairro'];
+                $lista[] = $necessidade['alvo'];
             }
         }
 
@@ -608,9 +669,12 @@ class SimulacaoChamadasService
         ];
     }
 
-    private function pedir(Passageiro $passageiro, Cidade $cidade, int $indiceDoBairro): void
+    /**
+     * @param  array{bairro: int, q: int, r: int}  $alvo
+     */
+    private function pedir(Passageiro $passageiro, Cidade $cidade, array $alvo): void
     {
-        [$origem, $destino] = $this->trajeto($indiceDoBairro);
+        [$origem, $destino] = $this->trajeto($alvo);
 
         $distanciaKm = max(GradeHexagonal::distanciaKm($origem['latitude'], $origem['longitude'], $destino['latitude'], $destino['longitude']) * self::FATOR_DE_RUA, 1.2);
         $tempoMin = $distanciaKm / self::KMH * 60 + 2;
@@ -650,22 +714,26 @@ class SimulacaoChamadasService
     /**
      * A origem fica dentro do hexágono do dinâmico que contém o centro do
      * bairro: os pedidos de um bairro sempre caem na mesma célula, e a
-     * simulação não espalha áreas novas pelo mapa.
+     * simulação não espalha áreas novas pelo mapa. Com um nível de demanda, o
+     * alvo pode ser uma célula vizinha (as voltas da mancha), e o bairro dá o
+     * nome do endereço.
      *
+     * @param  array{bairro: int, q: int, r: int}  $alvo
      * @return array{0: array{latitude: float, longitude: float, endereco: string}, 1: array{latitude: float, longitude: float, endereco: string}}
      */
-    private function trajeto(int $indiceDoBairro): array
+    private function trajeto(array $alvo): array
     {
+        $indiceDoBairro = $alvo['bairro'];
+
         do {
             $indiceDestino = $this->sortearBairro();
         } while ($indiceDestino === $indiceDoBairro);
 
-        [$nomeOrigem, $latitudeOrigem, $longitudeOrigem] = BairrosPortoVelho::TODOS[$indiceDoBairro];
+        [$nomeOrigem] = BairrosPortoVelho::TODOS[$indiceDoBairro];
         [$nomeDestino, $latitudeDestino, $longitudeDestino] = BairrosPortoVelho::TODOS[$indiceDestino];
 
         $tamanho = $this->dinamica->tamanhoCelula();
-        [$q, $r] = GradeHexagonal::celulaDe($latitudeOrigem, $longitudeOrigem, $tamanho);
-        [$centroLatitude, $centroLongitude] = GradeHexagonal::centroDe($q, $r, $tamanho);
+        [$centroLatitude, $centroLongitude] = GradeHexagonal::centroDe($alvo['q'], $alvo['r'], $tamanho);
 
         // 40% do raio da célula: sempre dentro do hexágono
         $raioGraus = $tamanho * 0.4 / 111320;
@@ -682,6 +750,52 @@ class SimulacaoChamadasService
                 'endereco' => "{$nomeDestino}, Porto Velho - RO",
             ],
         ];
+    }
+
+    /**
+     * A origem de pedidos no hexágono que contém o centro do bairro.
+     *
+     * @return array{bairro: int, q: int, r: int}
+     */
+    private function alvoDoBairro(int $indiceDoBairro, int $tamanho): array
+    {
+        [$q, $r] = GradeHexagonal::celulaDe(BairrosPortoVelho::TODOS[$indiceDoBairro][1], BairrosPortoVelho::TODOS[$indiceDoBairro][2], $tamanho);
+
+        return ['bairro' => $indiceDoBairro, 'q' => $q, 'r' => $r];
+    }
+
+    /**
+     * As células de um evento: a do bairro e as `aneis` voltas de hexágonos em
+     * volta, cada volta com a sua parte da força do evento.
+     *
+     * @param  array{bairro: int}  $evento
+     * @param  callable(int): string  $celulaDoBairro
+     * @return list<array{celula: string, bairro: int, q: int, r: int, fator: float}>
+     */
+    private function celulasDoEvento(array $evento, callable $celulaDoBairro, int $aneis): array
+    {
+        [$q, $r] = GradeHexagonal::daChave($celulaDoBairro($evento['bairro']));
+        $celulas = [];
+
+        for ($dq = -$aneis; $dq <= $aneis; $dq++) {
+            for ($dr = -$aneis; $dr <= $aneis; $dr++) {
+                $anel = max(abs($dq), abs($dr), abs($dq + $dr));
+
+                if ($anel > $aneis) {
+                    continue;
+                }
+
+                $celulas[] = [
+                    'celula' => GradeHexagonal::chave($q + $dq, $r + $dr),
+                    'bairro' => $evento['bairro'],
+                    'q' => $q + $dq,
+                    'r' => $r + $dr,
+                    'fator' => self::FATOR_DOS_ANEIS[$anel],
+                ];
+            }
+        }
+
+        return $celulas;
     }
 
     /** Sorteia entre todos os bairros, com o peso de cada um. */

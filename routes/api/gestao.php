@@ -84,6 +84,7 @@ Route::prefix('gestao')->name('gestao.')->group(function () {
             Route::post('dinamica/cidades/{cidade}/recalcular', [DinamicaController::class, 'recalcular'])->whereNumber('cidade')->middleware('throttle:20,1');
             // simulação de pedidos em Porto Velho para testar dinâmico e demanda (fora de produção)
             Route::get('dinamica/simulacao/cenarios', [SimulacaoChamadasController::class, 'cenarios']);
+            Route::get('dinamica/simulacao/niveis', [SimulacaoChamadasController::class, 'niveis']);
             Route::post('dinamica/simulacao/iniciar', [SimulacaoChamadasController::class, 'iniciar']);
             Route::post('dinamica/simulacao/rodada', [SimulacaoChamadasController::class, 'rodada']);
             Route::post('dinamica/simulacao/parar', [SimulacaoChamadasController::class, 'parar']);
