@@ -9,6 +9,7 @@ use App\Models\DinamicaRegiao;
 use App\Models\StatusBusca;
 use App\Support\Avisar;
 use App\Support\GradeHexagonal;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -23,6 +24,8 @@ use Illuminate\Support\Facades\DB;
  */
 class DinamicaService
 {
+    private const CHAVE_BLOCOS_PESADOS = 'dinamica.blocos_pesados';
+
     // sem teto na cidade, o multiplicador ainda tem um limite de sanidade (coluna e gestão)
     private const MULTIPLICADOR_LIMITE_DE_SEGURANCA = 10.0;
 
@@ -168,6 +171,71 @@ class DinamicaService
         Avisar::semQuebrar(new DinamicaAtualizada);
 
         return $regiao;
+    }
+
+    /**
+     * Dinâmico pesado em volta de um ponto (teste): o hexágono do ponto no
+     * teto da cidade e dois anéis em volta, esfriando para fora. Cada anel
+     * cai de faixa de cor no mapa do motorista.
+     *
+     * @return int quantos hexágonos foram esquentados
+     */
+    public function forcarBlocoPesado(DinamicaCidade $cidade, float $latitude, float $longitude, ?int $minutos): int
+    {
+        $tamanho = $this->tamanhoCelula();
+        [$q0, $r0] = GradeHexagonal::celulaDe($latitude, $longitude, $tamanho);
+        $escala = $cidade->escala();
+        $fatores = [0 => 1.0, 1 => 0.75, 2 => 0.45];
+        $total = 0;
+        $celulas = [];
+
+        for ($dq = -2; $dq <= 2; $dq++) {
+            for ($dr = -2; $dr <= 2; $dr++) {
+                $anel = max(abs($dq), abs($dr), abs($dq + $dr));
+
+                if ($anel > 2) {
+                    continue;
+                }
+
+                [$centroLatitude, $centroLongitude] = GradeHexagonal::centroDe($q0 + $dq, $r0 + $dr, $tamanho);
+                $fator = $fatores[$anel];
+
+                $regiao = $this->forcarRegiao(
+                    $cidade,
+                    $centroLatitude,
+                    $centroLongitude,
+                    max(1.1, 1 + ($escala - 1) * $fator),
+                    (float) $cidade->valor_maximo * $fator,
+                    $minutos,
+                );
+                $celulas[] = $regiao->celula;
+                $total++;
+            }
+        }
+
+        // quem parar a simulação leva estes hexágonos junto
+        Cache::put(
+            self::CHAVE_BLOCOS_PESADOS,
+            array_values(array_unique([...Cache::get(self::CHAVE_BLOCOS_PESADOS, []), ...$celulas])),
+            now()->addDay(),
+        );
+
+        return $total;
+    }
+
+    /** Remove os hexágonos gerados por forcarBlocoPesado (ao parar a simulação). */
+    public function limparBlocosPesados(): int
+    {
+        $celulas = Cache::pull(self::CHAVE_BLOCOS_PESADOS, []);
+
+        if ($celulas === []) {
+            return 0;
+        }
+
+        $removidas = DinamicaRegiao::query()->whereIn('celula', $celulas)->delete();
+        Avisar::semQuebrar(new DinamicaAtualizada);
+
+        return $removidas;
     }
 
     /**

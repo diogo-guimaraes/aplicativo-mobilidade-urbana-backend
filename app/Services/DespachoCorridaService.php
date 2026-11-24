@@ -165,11 +165,14 @@ class DespachoCorridaService
 
         // fila de prioridade: cada corrida toca para UM motorista por vez (o
         // primeiro da fila, pelas regras da gestão); quem não está com a vez
-        // não vê a chamada, nem na lista
+        // não recebe a chamada tocando, mas a corrida segue na lista de
+        // solicitações (`tocando` false): ali ele concorre com os outros
+        // motoristas habilitados e o primeiro a aceitar leva
         $fila = app(FilaDespachoService::class);
         $vezes = collect();
+        $filaAtiva = $fila->ativa();
 
-        if ($fila->ativa()) {
+        if ($filaAtiva) {
             $raiosDaFila = $this->raiosDasTarifas($corridas);
             $daFila = $corridas->filter(fn (Corrida $corrida) => $fila->seguePelaFila($corrida)
                 && $this->estaNoRaioAtual($corrida, $status, $raiosDaFila));
@@ -179,9 +182,6 @@ class DespachoCorridaService
             }
 
             $vezes = $fila->vezesDoMotorista($motorista->id, $daFila->pluck('id')->all());
-            $corridas = $corridas
-                ->filter(fn (Corrida $corrida) => ! $fila->seguePelaFila($corrida) || $vezes->has($corrida->id))
-                ->values();
         }
 
         // no Negocia o motorista vê se já mandou proposta e de quanto
@@ -243,9 +243,24 @@ class DespachoCorridaService
             });
         }
 
-        // base da taxa de aceitação: cada corrida conta uma vez por motorista
-        if ($ofertas->isNotEmpty()) {
-            DB::table('ofertas_motorista')->insertOrIgnore($ofertas->map(fn (array $oferta) => [
+        // `tocando`: a chamada está com este motorista (sem fila, todas estão).
+        // As outras só aparecem na lista de solicitações.
+        $porId = $corridas->keyBy('id');
+        $ofertas = $ofertas->map(function (array $oferta) use ($filaAtiva, $fila, $vezes, $porId) {
+            $corrida = $porId->get($oferta['corrida_id']);
+            $oferta['tocando'] = ! $filaAtiva
+                || $corrida === null
+                || ! $fila->seguePelaFila($corrida)
+                || $vezes->has($oferta['corrida_id']);
+
+            return $oferta;
+        });
+
+        // base da taxa de aceitação: cada corrida conta uma vez por motorista,
+        // e só a que tocou para ele
+        $tocando = $ofertas->where('tocando', true);
+        if ($tocando->isNotEmpty()) {
+            DB::table('ofertas_motorista')->insertOrIgnore($tocando->map(fn (array $oferta) => [
                 'motorista_id' => $motorista->id,
                 'corrida_id' => $oferta['corrida_id'],
                 'ofertada_em' => now(),

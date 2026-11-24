@@ -45,6 +45,10 @@ class FilaDespachoService
     // chance (%) de um motorista simulado aceitar a chamada que recebe
     public const CHAVE_ACEITACAO_SIMULADA = 'despacho.simulacao.aceitacao';
 
+    // liga: os motoristas simulados também disputam (e levam) os pedidos de
+    // passageiros reais. Desligado (padrão), só motoristas de verdade os recebem.
+    public const CHAVE_SIMULADOS_CONCORREM_COM_REAIS = 'despacho.simulacao.concorrem_com_reais';
+
     public const ACEITACAO_SIMULADA_PADRAO = 35;
 
     private const STATUS_EM_CORRIDA = ['aguardando_pagamento', 'aceita', 'motorista_chegou', 'em_andamento'];
@@ -345,6 +349,21 @@ class FilaDespachoService
     }
 
     /**
+     * Pedido de um passageiro de verdade, com a concorrência dos simulados
+     * desligada na gestão (o padrão): os simulados não disputam esta corrida.
+     */
+    private function pedidoRealSemSimulados(Corrida $corrida): bool
+    {
+        if (Cache::get(self::CHAVE_SIMULADOS_CONCORREM_COM_REAIS, false)) {
+            return false;
+        }
+
+        $email = DB::table('passageiros')->where('id', $corrida->passageiro_id)->value('email');
+
+        return ! str_ends_with((string) $email, self::DOMINIO_SIMULACAO);
+    }
+
+    /**
      * Candidatos da corrida, do melhor para o pior. Entra quem está online, dentro
      * do raio de busca, livre (sem corrida, sem outra chamada tocando, fora da
      * pausa) e acima dos filtros mínimos da gestão.
@@ -370,10 +389,14 @@ class FilaDespachoService
         $grausLongitude = $raio / (111 * max(0.2, cos(deg2rad($latitude))));
         $agora = now();
         $pausa = (int) $regras['pausa_apos_recusa_segundos'];
+        $semSimulados = $this->pedidoRealSemSimulados($corrida);
 
         $linhas = DB::table('status_buscas as s')
             ->join('motoristas as m', 'm.id', '=', 's.motorista_id')
             ->whereNull('m.deleted_at')
+            // pedido de passageiro real: os simulados nem entram na fila (a gestão
+            // pode liberar a concorrência)
+            ->when($semSimulados, fn ($consulta) => $consulta->where('m.email', 'not like', '%'.self::DOMINIO_SIMULACAO))
             ->where('s.disponivel', true)
             ->where('s.visto_em', '>=', $agora->copy()->subSeconds(self::ONLINE_SEGUNDOS))
             ->whereBetween('s.latitude', [$latitude - $grausLatitude, $latitude + $grausLatitude])

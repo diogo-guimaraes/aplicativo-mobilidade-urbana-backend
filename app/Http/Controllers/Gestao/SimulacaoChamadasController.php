@@ -3,9 +3,11 @@
 namespace App\Http\Controllers\Gestao;
 
 use App\Http\Controllers\Controller;
+use App\Services\FilaDespachoService;
 use App\Services\SimulacaoChamadasService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\Rule;
 use RuntimeException;
 
@@ -48,6 +50,23 @@ class SimulacaoChamadasController extends Controller
         return response()->json(collect(SimulacaoChamadasService::CENARIOS)
             ->map(fn (array $cenario, string $chave) => ['chave' => $chave] + $cenario)
             ->values());
+    }
+
+    /** Os simulados disputam os pedidos de passageiros reais? */
+    public function concorrencia(): JsonResponse
+    {
+        return response()->json([
+            'simulados_concorrem_com_reais' => (bool) Cache::get(FilaDespachoService::CHAVE_SIMULADOS_CONCORREM_COM_REAIS, false),
+        ]);
+    }
+
+    public function definirConcorrencia(Request $request): JsonResponse
+    {
+        $dados = $request->validate(['simulados_concorrem_com_reais' => 'required|boolean']);
+
+        Cache::forever(FilaDespachoService::CHAVE_SIMULADOS_CONCORREM_COM_REAIS, (bool) $dados['simulados_concorrem_com_reais']);
+
+        return $this->concorrencia();
     }
 
     public function rodada(Request $request): JsonResponse

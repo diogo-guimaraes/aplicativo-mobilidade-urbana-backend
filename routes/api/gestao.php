@@ -80,11 +80,15 @@ Route::prefix('gestao')->name('gestao.')->group(function () {
             Route::put('dinamica/cidades/{cidade}', [DinamicaController::class, 'salvarCidade'])->whereNumber('cidade')->middleware('throttle:30,1');
             Route::get('dinamica/cidades/{cidade}/regioes', [DinamicaController::class, 'regioes'])->whereNumber('cidade');
             Route::post('dinamica/cidades/{cidade}/regioes', [DinamicaController::class, 'forcarRegiao'])->whereNumber('cidade')->middleware('throttle:30,1');
+            Route::post('dinamica/cidades/{cidade}/regioes/pesado', [DinamicaController::class, 'forcarBlocoPesado'])->whereNumber('cidade')->middleware('throttle:20,1');
+            Route::delete('dinamica/cidades/{cidade}/regioes/pesado', [DinamicaController::class, 'removerBlocoPesado'])->whereNumber('cidade');
             Route::delete('dinamica/cidades/{cidade}/regioes/{regiao}', [DinamicaController::class, 'removerRegiao'])->whereNumber(['cidade', 'regiao']);
             Route::post('dinamica/cidades/{cidade}/recalcular', [DinamicaController::class, 'recalcular'])->whereNumber('cidade')->middleware('throttle:20,1');
             // simulação de pedidos em Porto Velho para testar dinâmico e demanda (fora de produção)
             Route::get('dinamica/simulacao/cenarios', [SimulacaoChamadasController::class, 'cenarios']);
             Route::get('dinamica/simulacao/niveis', [SimulacaoChamadasController::class, 'niveis']);
+            Route::get('dinamica/simulacao/concorrencia', [SimulacaoChamadasController::class, 'concorrencia']);
+            Route::put('dinamica/simulacao/concorrencia', [SimulacaoChamadasController::class, 'definirConcorrencia']);
             Route::post('dinamica/simulacao/iniciar', [SimulacaoChamadasController::class, 'iniciar']);
             Route::post('dinamica/simulacao/rodada', [SimulacaoChamadasController::class, 'rodada']);
             Route::post('dinamica/simulacao/parar', [SimulacaoChamadasController::class, 'parar']);

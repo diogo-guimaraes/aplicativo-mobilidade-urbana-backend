@@ -11,6 +11,7 @@ use App\Models\Passageiro;
 use App\Support\Avisar;
 use App\Support\BairrosPortoVelho;
 use App\Support\GradeHexagonal;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -40,6 +41,10 @@ class SimulacaoChamadasService
     private const FATOR_DE_RUA = 1.35;
 
     private const CHAVE_RODADA = 'simulacao_chamadas.rodada';
+
+    private const CHAVE_ULTIMA_RODADA_EM = 'simulacao_chamadas.ultima_rodada_em';
+
+    private const CHAVE_LIMPEZA_DE_ABANDONADOS = 'simulacao_chamadas.limpeza_de_abandonados';
 
     private const CHAVE_EVENTOS = 'simulacao_chamadas.eventos';
 
@@ -250,6 +255,7 @@ class SimulacaoChamadasService
         $numero = (int) Cache::increment(self::CHAVE_RODADA);
         $expirados = $this->expirarPedidosAntigos($vidaDoPedidoMin);
         $agora = now();
+        Cache::put(self::CHAVE_ULTIMA_RODADA_EM, $agora->timestamp, now()->addHours(6));
 
         DB::table('status_buscas')
             ->where('disponivel', true)
@@ -378,6 +384,9 @@ class SimulacaoChamadasService
 
         Avisar::semQuebrar(new CorridasDisponiveisAlteradas);
 
+        // os hexágonos do botão "dinâmico pesado na minha região" saem junto
+        $this->dinamica->limparBlocosPesados();
+
         $config = DinamicaCidade::query()->where('cidade_id', $this->cidade()->id)->first();
 
         if ($config !== null) {
@@ -403,17 +412,64 @@ class SimulacaoChamadasService
             ->join('corrida_destinos', fn ($j) => $j->on('corrida_destinos.corrida_id', '=', 'corridas.id')->where('corrida_destinos.tipo', 'origem'))
             ->whereIn('corridas.status_corrida', ['solicitada', 'em_busca'])
             ->whereNull('corridas.motorista_id')
-            ->get(['corridas.id', 'corrida_destinos.latitude', 'corrida_destinos.longitude']);
+            ->get(['corridas.id', 'corridas.passageiro_id', 'corrida_destinos.latitude', 'corrida_destinos.longitude']);
+
+        // pedidos de passageiros de verdade (não da simulação): aparecem primeiro
+        $passageirosReais = DB::table('passageiros')
+            ->whereIn('id', $abertas->pluck('passageiro_id')->unique())
+            ->where('email', 'not like', '%'.self::DOMINIO)
+            ->pluck('id')
+            ->flip();
 
         $porBairro = [];
+        $reaisDoBairro = [];
+        $idsDoBairro = [];
 
         foreach ($abertas as $pedido) {
             $nome = BairrosPortoVelho::TODOS[$this->indiceDoBairroMaisPerto((float) $pedido->latitude, (float) $pedido->longitude)][0];
             $porBairro[$nome] = ($porBairro[$nome] ?? 0) + 1;
+            $idsDoBairro[$nome][] = $pedido->id;
+
+            if ($passageirosReais->has($pedido->passageiro_id)) {
+                $reaisDoBairro[$nome] = ($reaisDoBairro[$nome] ?? 0) + 1;
+            }
         }
 
-        arsort($porBairro);
+        // bairros com pedido real primeiro; depois, os com mais pedidos
+        $nomes = array_keys($porBairro);
+        usort($nomes, fn ($a, $b) => [$reaisDoBairro[$b] ?? 0, $porBairro[$b]] <=> [$reaisDoBairro[$a] ?? 0, $porBairro[$a]]);
 
+        // os pedidos de cada bairro (reais primeiro, depois os mais recentes, até
+        // 30): quando, e o itinerário (embarque, paradas e destino) para a gestão
+        // abrir o bairro
+        $listaDoBairro = [];
+
+        foreach ($nomes as $nome) {
+            $itinerarios = DB::table('corrida_destinos')
+                ->whereIn('corrida_id', $idsDoBairro[$nome])
+                ->orderBy('ordem')
+                ->get(['corrida_id', 'tipo', 'ordem', 'endereco'])
+                ->groupBy('corrida_id');
+
+            $listaDoBairro[$nome] = DB::table('corridas')
+                ->whereIn('id', $idsDoBairro[$nome])
+                ->get(['id', 'passageiro_id', 'codigo_corrida', 'tempo_solicitacao'])
+                ->map(fn ($c) => [
+                    'corrida_id' => $c->id,
+                    'codigo' => $c->codigo_corrida,
+                    'real' => $passageirosReais->has($c->passageiro_id),
+                    'solicitada_em' => $c->tempo_solicitacao === null ? null : Carbon::parse($c->tempo_solicitacao)->toIso8601String(),
+                    'itinerario' => ($itinerarios[$c->id] ?? collect())
+                        ->sortBy(fn ($p) => ['origem' => 0, 'parada' => 1, 'destino' => 2][$p->tipo] * 1000 + (int) $p->ordem)
+                        ->map(fn ($p) => ['tipo' => $p->tipo, 'endereco' => $p->endereco])
+                        ->values()
+                        ->all(),
+                ])
+                ->sortBy([['real', 'desc'], ['solicitada_em', 'desc']])
+                ->take(30)
+                ->values()
+                ->all();
+        }
         $regioes = $config === null ? [] : array_map(
             fn (array $regiao) => $regiao + ['bairro' => $this->bairroDaRegiao((float) $regiao['latitude'], (float) $regiao['longitude'])],
             $this->dinamica->regioesParaMapa($config),
@@ -424,7 +480,7 @@ class SimulacaoChamadasService
             'nivel_demanda' => Cache::get(self::CHAVE_NIVEL),
             'pedidos_abertos' => $abertas->count(),
             'motoristas_online' => DB::table('status_buscas')->where('disponivel', true)->count(),
-            'por_bairro' => collect($porBairro)->take(15)->map(fn ($total, $nome) => ['bairro' => $nome, 'pedidos' => $total])->values()->all(),
+            'por_bairro' => collect($nomes)->map(fn ($nome) => ['bairro' => $nome, 'pedidos' => $porBairro[$nome], 'reais' => $reaisDoBairro[$nome] ?? 0, 'lista' => $listaDoBairro[$nome]])->all(),
             'bairros_total' => count(BairrosPortoVelho::TODOS),
             'bairros_com_dinamico' => count(array_unique(array_column($regioes, 'bairro'))),
             'eventos' => array_map(fn (array $e) => [
@@ -592,6 +648,29 @@ class SimulacaoChamadasService
     }
 
     /**
+     * Com a página da gestão fechada o laço da simulação para e ninguém mais
+     * cancela os pedidos simulados: a lista do motorista congelava neles. Sem
+     * rodada há 2 min, os simulados com mais de 3 min de espera desistem (a
+     * checagem roda no máximo a cada 20 s e só fora de produção).
+     */
+    public function expirarPedidosAbandonados(): void
+    {
+        if (app()->isProduction() || ! Cache::add(self::CHAVE_LIMPEZA_DE_ABANDONADOS, 1, 20)) {
+            return;
+        }
+
+        $ultima = (int) Cache::get(self::CHAVE_ULTIMA_RODADA_EM, 0);
+
+        if ($ultima > now()->subMinutes(2)->timestamp) {
+            return;
+        }
+
+        if ($this->expirarPedidosAntigos(3) > 0) {
+            Avisar::semQuebrar(new CorridasDisponiveisAlteradas);
+        }
+    }
+
+    /**
      * Pedidos da simulação que esperam mais que isso desistem: é o que faz a
      * demanda de um bairro cair quando o evento acaba.
      */
@@ -742,14 +821,38 @@ class SimulacaoChamadasService
             [
                 'latitude' => $this->jitter($centroLatitude, $raioGraus),
                 'longitude' => $this->jitter($centroLongitude, $raioGraus / cos(deg2rad($centroLatitude))),
-                'endereco' => "{$nomeOrigem}, Porto Velho - RO",
+                'endereco' => $this->enderecoCompleto($nomeOrigem),
             ],
             [
                 'latitude' => $this->jitter($latitudeDestino, 0.004),
                 'longitude' => $this->jitter($longitudeDestino, 0.004),
-                'endereco' => "{$nomeDestino}, Porto Velho - RO",
+                'endereco' => $this->enderecoCompleto($nomeDestino),
             ],
         ];
+    }
+
+    /**
+     * Endereço no formato que o app recebe do mapa: rua, número, bairro,
+     * cidade, CEP e país ("Av. Rio Madeira, 3288 - Aponiã, Porto Velho - RO,
+     * 76820-017, Brasil"). A rua e o número são sorteados; o bairro é o real.
+     */
+    private function enderecoCompleto(string $bairro): string
+    {
+        $ruas = [
+            'Av. Jorge Teixeira', 'Av. Guaporé', 'Av. Calama', 'Av. Rio Madeira', 'Av. Amazonas',
+            'Av. Mamoré', 'Av. dos Imigrantes', 'Av. Campos Sales', 'Av. Sete de Setembro',
+            'Av. Presidente Dutra', 'Av. Lauro Sodré', 'Rua José Vieira Caúla', 'Rua Tenreiro Aranha',
+            'Rua Raimundo Cantuária', 'Rua Dom Pedro II', 'Rua Padre Chiquinho', 'Rua Jaci Paraná',
+        ];
+
+        return sprintf(
+            '%s, %d - %s, Porto Velho - RO, 768%02d-%03d, Brasil',
+            $ruas[array_rand($ruas)],
+            mt_rand(12, 4890),
+            $bairro,
+            mt_rand(0, 35),
+            mt_rand(0, 999),
+        );
     }
 
     /**

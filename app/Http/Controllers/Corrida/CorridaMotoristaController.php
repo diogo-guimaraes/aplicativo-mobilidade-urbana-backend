@@ -8,6 +8,7 @@ use App\Models\Motorista;
 use App\Models\MotoristaVeiculo;
 use App\Services\AlterarCorridaService;
 use App\Services\DespachoCorridaService;
+use App\Services\SimulacaoChamadasService;
 use App\Support\PerfilLogado;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -117,6 +118,9 @@ class CorridaMotoristaController extends Controller
         if ($motorista === null) {
             return $this->negarPorCadastro();
         }
+
+        // pedidos simulados abandonados (gestão fechada) não congelam a lista
+        app(SimulacaoChamadasService::class)->expirarPedidosAbandonados();
 
         try {
             $ofertas = $this->despachoCorridaService->ofertasPara($motorista);

@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Cidade;
 use App\Models\DinamicaCidade;
 use App\Models\DinamicaRegiao;
+use App\Models\StatusBusca;
 use App\Services\ConfiguracaoPlataformaService;
 use App\Services\DinamicaService;
 use App\Support\Avisar;
@@ -134,6 +135,38 @@ class DinamicaController extends Controller
         );
 
         return response()->json($this->dinamica->descreverRegiao($regiao, $config), 201);
+    }
+
+    /** teste: esquenta um bloco de hexágonos em volta de um motorista online (o foco da simulação) */
+    public function forcarBlocoPesado(Request $request, int $cidade): JsonResponse
+    {
+        $config = DinamicaCidade::query()->where('cidade_id', $cidade)->firstOrFail();
+
+        $dados = $request->validate([
+            'motorista_id' => 'required|integer|exists:motoristas,id',
+            'minutos' => 'nullable|integer|between:1,1440',
+        ]);
+
+        $status = StatusBusca::query()->where('motorista_id', $dados['motorista_id'])->first();
+
+        if ($status === null || ! $status->disponivel || $status->latitude === null || $status->longitude === null) {
+            return response()->json(['message' => 'Este motorista não está online com a posição conhecida.'], 422);
+        }
+
+        $total = $this->dinamica->forcarBlocoPesado(
+            $config,
+            (float) $status->latitude,
+            (float) $status->longitude,
+            (int) ($dados['minutos'] ?? 60),
+        );
+
+        return response()->json(['regioes' => $total], 201);
+    }
+
+    /** teste: desliga o dinâmico pesado gerado em volta do motorista */
+    public function removerBlocoPesado(): JsonResponse
+    {
+        return response()->json(['removidas' => $this->dinamica->limparBlocosPesados()]);
     }
 
     public function removerRegiao(int $cidade, int $regiao): JsonResponse
