@@ -147,6 +147,7 @@ Route::prefix('gestao')->name('gestao.')->group(function () {
             Route::get('marcas-veiculos/{marca}/modelos', [MarcaVeiculoController::class, 'modelos'])->whereNumber('marca');
             Route::apiResource('marcas-veiculos', MarcaVeiculoController::class)->parameters(['marcas-veiculos' => 'marca']);
             Route::apiResource('modelos-veiculos', ModeloVeiculoController::class)->except('index')->parameters(['modelos-veiculos' => 'modelo']);
+            Route::get('corridas/em-andamento', [CorridasController::class, 'emAndamento']);
             Route::apiResource('corridas', CorridasController::class)->only(['index', 'show']);
 
             Route::get('veiculos/{veiculoId}/usuarios', VeiculoUsuariosController::class)->whereNumber('veiculoId');

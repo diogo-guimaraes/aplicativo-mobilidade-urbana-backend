@@ -55,6 +55,21 @@ it('o painel lista todas as corridas, não só as da conta com o mesmo id do ges
         ->assertJsonPath('data.0.passageiro.name', 'Bruno Reis');
 });
 
+it('o painel lista só as corridas ativas em /corridas/em-andamento', function () {
+    $ana = gestaoCorridaPassageiro('Ana Lima');
+    $ativa = gestaoCorrida($ana, 'GEST-ATIVA');
+    $ativa->update(['status_corrida' => 'em_andamento']);
+    gestaoCorrida($ana, 'GEST-ABERTA');
+    gestaoCorrida($ana, 'GEST-FIM')->update(['status_corrida' => 'finalizada']);
+
+    $this->withToken(gestaoToken())
+        ->getJson('/api/gestao/corridas/em-andamento')
+        ->assertOk()
+        ->assertJsonCount(1, 'corridas')
+        ->assertJsonPath('corridas.0.codigo_corrida', 'GEST-ATIVA')
+        ->assertJsonPath('corridas.0.posicao_motorista', null);
+});
+
 it('o painel busca corridas pelo código ou pelo nome do passageiro', function () {
     $ana = gestaoCorridaPassageiro('Ana Lima');
     $bruno = gestaoCorridaPassageiro('Bruno Reis');

@@ -4,9 +4,12 @@ namespace App\Http\Controllers\Gestao;
 
 use App\Http\Controllers\Controller;
 use App\Models\Corrida;
+use App\Services\CompartilhamentoVeiculoService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Corridas do painel: todas as corridas, não só as da conta logada (o
@@ -45,6 +48,43 @@ class CorridasController extends Controller
                 ->orWhereHas('motorista', fn (Builder $motorista) => $motorista->where('name', 'like', "%{$busca}%"))))
             ->orderByDesc('id')
             ->paginate($porPagina);
+    }
+
+    /**
+     * Corridas ativas agora (aceita até em andamento) com a última posição
+     * conhecida do motorista, para o mapa ao vivo do painel.
+     */
+    public function emAndamento(): JsonResponse
+    {
+        $corridas = Corrida::query()
+            ->whereIn('status_corrida', CompartilhamentoVeiculoService::CORRIDAS_ATIVAS)
+            ->with([
+                'produto:id,nome',
+                'motorista:id,name,foto',
+                'passageiro:id,name,foto',
+                'veiculo:id,modelo,cor,placa',
+                'corrida_destinos:id,corrida_id,tipo,ordem,endereco,latitude,longitude',
+                'corrida_financeiro',
+            ])
+            ->orderByDesc('id')
+            ->limit(200)
+            ->get();
+
+        $posicoes = DB::table('status_buscas')
+            ->whereIn('motorista_id', $corridas->pluck('motorista_id')->filter()->unique())
+            ->get(['motorista_id', 'latitude', 'longitude', 'visto_em'])
+            ->keyBy('motorista_id');
+
+        $corridas->each(function (Corrida $corrida) use ($posicoes) {
+            $posicao = $posicoes->get($corrida->motorista_id);
+            $corrida->setAttribute('posicao_motorista', $posicao === null ? null : [
+                'latitude' => $posicao->latitude !== null ? (float) $posicao->latitude : null,
+                'longitude' => $posicao->longitude !== null ? (float) $posicao->longitude : null,
+                'visto_em' => $posicao->visto_em,
+            ]);
+        });
+
+        return response()->json(['corridas' => $corridas, 'atualizado_em' => now()->toIso8601String()]);
     }
 
     public function show(int $corrida): Corrida
