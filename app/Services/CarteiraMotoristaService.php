@@ -30,8 +30,15 @@ class CarteiraMotoristaService
             ->whereIn('corridas.metodo_pagamento', self::PAGOS_NO_APP)
             ->where('corridas.status_pagamento', 'pago')
             ->sum('corrida_financeiros.valor_liquido_motorista');
+        // dinheiro que o passageiro não pagou em mãos e quitou depois pelo app:
+        // o motorista não recebeu nada, então o ganho líquido entra agora
+        $quitadasPeloApp = (float) $this->corridasNaoPagasEmMaos($motorista)
+            ->where('corridas.status_pagamento', 'pago')
+            ->sum('corrida_financeiros.valor_liquido_motorista');
+        // a taxa da plataforma sai só de quem recebeu o dinheiro em mãos
         $taxasEmDinheiro = (float) $this->corridasFinalizadas($motorista)
             ->where('corridas.metodo_pagamento', 'dinheiro')
+            ->whereNull('corridas.nao_paga_reportada_em')
             ->sum('corrida_financeiros.taxa_plataforma_valor');
         $sacado = (float) Saque::where('motorista_id', $motorista->id)
             ->whereIn('status', Saque::STATUS_QUE_DESCONTAM)
@@ -42,7 +49,7 @@ class CarteiraMotoristaService
         // gorjeta vai inteira para o motorista, em qualquer forma de pagamento da corrida
         $gorjetas = (float) Gorjeta::where('motorista_id', $motorista->id)->sum('valor');
 
-        return round($creditos + $taxasDeCancelamento + $gorjetas - $taxasEmDinheiro - $sacado, 2);
+        return round($creditos + $quitadasPeloApp + $taxasDeCancelamento + $gorjetas - $taxasEmDinheiro - $sacado, 2);
     }
 
     /**
@@ -65,8 +72,11 @@ class CarteiraMotoristaService
     public function movimentos(Motorista $motorista, int $limite = 60): array
     {
         $corridas = $this->corridasFinalizadas($motorista)
+            // a não paga em dinheiro só aparece depois que o passageiro quita pelo app
             ->where(fn (Builder $consulta) => $consulta
-                ->where('corridas.metodo_pagamento', 'dinheiro')
+                ->where(fn (Builder $emMaos) => $emMaos
+                    ->where('corridas.metodo_pagamento', 'dinheiro')
+                    ->whereNull('corridas.nao_paga_reportada_em'))
                 ->orWhere('corridas.status_pagamento', 'pago'))
             ->leftJoin('produtos_corridas', 'produtos_corridas.id', '=', 'corridas.produto_id')
             ->orderByDesc('corridas.tempo_final')
@@ -76,19 +86,27 @@ class CarteiraMotoristaService
                 'corridas.codigo_corrida',
                 'corridas.tempo_final',
                 'corridas.metodo_pagamento',
+                'corridas.nao_paga_reportada_em',
                 'corrida_financeiros.valor_liquido_motorista',
                 'corrida_financeiros.taxa_plataforma_valor',
                 'corrida_financeiros.valor_pago_passageiro',
                 'produtos_corridas.nome as produto',
             ])
             ->map(function (object $corrida): array {
-                $emDinheiro = $corrida->metodo_pagamento === 'dinheiro';
+                // dinheiro que o passageiro quitou depois pelo app entra como corrida paga no app
+                $quitadaPeloApp = $corrida->nao_paga_reportada_em !== null;
+                $emDinheiro = $corrida->metodo_pagamento === 'dinheiro' && ! $quitadaPeloApp;
 
                 return [
                     'tipo' => $emDinheiro ? 'taxa_dinheiro' : 'corrida',
                     'id' => (int) $corrida->id,
                     'descricao' => (string) ($corrida->produto ?? 'Corrida'),
-                    'detalhe' => $emDinheiro ? 'Dinheiro · taxa da plataforma' : ($corrida->metodo_pagamento === 'pix' ? 'Pix' : 'Cartão'),
+                    'detalhe' => match (true) {
+                        $quitadaPeloApp => 'Dinheiro não pago · quitada pelo passageiro no app',
+                        $emDinheiro => 'Dinheiro · taxa da plataforma',
+                        $corrida->metodo_pagamento === 'pix' => 'Pix',
+                        default => 'Cartão',
+                    },
                     'valor' => round($emDinheiro
                         ? -1 * (float) $corrida->taxa_plataforma_valor
                         : (float) $corrida->valor_liquido_motorista, 2),
@@ -182,6 +200,14 @@ class CarteiraMotoristaService
             ->whereIn('corridas.tipo_cancelamento', self::CANCELAMENTOS_COM_TAXA)
             ->where('corridas.status_pagamento', 'pago')
             ->where('corrida_financeiros.valor_liquido_motorista', '>', 0);
+    }
+
+    // corrida em dinheiro que o motorista reportou como não paga
+    private function corridasNaoPagasEmMaos(Motorista $motorista): Builder
+    {
+        return $this->corridasFinalizadas($motorista)
+            ->where('corridas.metodo_pagamento', 'dinheiro')
+            ->whereNotNull('corridas.nao_paga_reportada_em');
     }
 
     private function corridasFinalizadas(Motorista $motorista): Builder

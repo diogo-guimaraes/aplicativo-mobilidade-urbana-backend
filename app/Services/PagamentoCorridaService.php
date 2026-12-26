@@ -226,8 +226,9 @@ class PagamentoCorridaService
         $pago = $this->valorPago($corrida);
         $saldo = round($cobrado - $pago, 2);
 
-        // dinheiro sem nada pago pelo app: o motorista recebeu em mãos
-        if ($corrida->status_corrida === 'finalizada' && $pago <= self::TOLERANCIA && ! $this->ehPrePago($corrida->metodo_pagamento)) {
+        // dinheiro sem nada pago pelo app: o motorista recebeu em mãos, a menos
+        // que ele tenha reportado a corrida como não paga (aí é débito do passageiro)
+        if ($corrida->status_corrida === 'finalizada' && $corrida->nao_paga_reportada_em === null && $pago <= self::TOLERANCIA && ! $this->ehPrePago($corrida->metodo_pagamento)) {
             $corrida->update(['status_pagamento' => 'pago']);
 
             return;
@@ -522,12 +523,10 @@ class PagamentoCorridaService
     private function avisarPendencia(Corrida $corrida, float $valor): void
     {
         $texto = number_format($valor, 2, ',', '.');
-        $this->notificarUsuario->executar(
-            (int) $corrida->passageiro_id,
-            'passageiro',
-            'Pagamento pendente',
-            "Falta pagar R$ {$texto} da corrida {$corrida->codigo_corrida}. Pague para pedir uma nova corrida."
-        );
+        $corpo = $corrida->nao_paga_reportada_em !== null
+            ? "O motorista informou que a corrida {$corrida->codigo_corrida} não foi paga em dinheiro. Pague R$ {$texto} pelo app para pedir uma nova corrida."
+            : "Falta pagar R$ {$texto} da corrida {$corrida->codigo_corrida}. Pague para pedir uma nova corrida.";
+        $this->notificarUsuario->executar((int) $corrida->passageiro_id, 'passageiro', 'Pagamento pendente', $corpo);
     }
 
     private function avisarMotoristaRecebimento(Corrida $corrida): void

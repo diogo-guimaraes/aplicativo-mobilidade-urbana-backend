@@ -38,6 +38,7 @@ class ProdutosCorrida extends Model
         'icone_valor',
         'icone_path',
         'descricao',
+        'cartao_chamada',
     ];
 
     /**

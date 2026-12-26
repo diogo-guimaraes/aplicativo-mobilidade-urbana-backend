@@ -228,6 +228,27 @@ class CorridaMotoristaController extends Controller
         return response()->json($atualizada);
     }
 
+    /**
+     * Corrida em dinheiro que o passageiro não pagou: encerra a corrida e deixa o
+     * valor como débito do passageiro, igual à taxa de cancelamento em aberto.
+     */
+    public function reportarNaoPaga(Request $request, int $corrida): JsonResponse
+    {
+        $motorista = $this->motoristaDoUsuario($request);
+
+        if ($motorista === null) {
+            return $this->negarPorCadastro();
+        }
+
+        try {
+            $atualizada = $this->despachoCorridaService->reportarNaoPaga($motorista, $corrida);
+        } catch (RuntimeException $excecao) {
+            return response()->json(['message' => $excecao->getMessage()], $this->status($excecao));
+        }
+
+        return response()->json($atualizada);
+    }
+
     public function cancelar(Request $request, int $corrida): JsonResponse
     {
         $dados = $request->validate([

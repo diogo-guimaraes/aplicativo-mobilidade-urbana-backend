@@ -205,6 +205,7 @@ class ProdutosCorridaController extends Controller
             'ativo' => 'sometimes|boolean',
             'ordem' => 'sometimes|integer|between:0,999',
             'descricao' => 'nullable|string|max:120',
+            'cartao_chamada' => ['sometimes', Rule::in(['classico', 'simples'])],
             'icone_tipo' => ['nullable', Rule::in(['emoji', 'url', 'imagem'])],
             'icone_valor' => 'nullable|string|max:500',
             'imagem' => 'nullable|file|image|mimes:png,jpg,jpeg,webp|max:'.self::TAMANHO_MAXIMO_KB,
@@ -229,7 +230,7 @@ class ProdutosCorridaController extends Controller
 
         $campos = collect($dados)->only([
             'nome', 'codigo', 'estrategia_precificacao', 'grupo', 'tipo_veiculo', 'requisito_veiculo',
-            'prioritario', 'ativo', 'ordem', 'descricao',
+            'prioritario', 'ativo', 'ordem', 'descricao', 'cartao_chamada',
         ])->all();
 
         foreach (['grupo', 'tipo_veiculo', 'requisito_veiculo', 'descricao'] as $opcional) {
@@ -309,6 +310,7 @@ class ProdutosCorridaController extends Controller
             'ativo' => (bool) $produto->ativo,
             'ordem' => $produto->ordem,
             'descricao' => $produto->descricao,
+            'cartao_chamada' => $produto->cartao_chamada ?? 'classico',
             'icone_tipo' => $produto->icone_tipo,
             'icone_valor' => $produto->icone_tipo === 'imagem' ? null : $produto->icone_valor,
             'icone' => $produto->icone(),

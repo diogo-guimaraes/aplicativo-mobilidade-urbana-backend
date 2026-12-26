@@ -48,6 +48,9 @@ Route::post('corridas/{corrida}/propostas/{proposta}/recusar', [NegociacaoCorrid
 Route::post('motorista/corridas/{corrida}/{acao}', [CorridaMotoristaController::class, 'transicionar'])
     ->whereIn('acao', ['cheguei', 'iniciar', 'finalizar']);
 Route::post('motorista/corridas/{corrida}/cancelar', [CorridaMotoristaController::class, 'cancelar']);
+Route::post('motorista/corridas/{corrida}/nao-paga', [CorridaMotoristaController::class, 'reportarNaoPaga'])
+    ->whereNumber('corrida')
+    ->middleware('throttle:10,1,corrida-nao-paga');
 Route::post('motorista/corridas/{corrida}/confirmar-parada', [CorridaMotoristaController::class, 'confirmarParada']);
 Route::post('motorista/corridas/{corrida}/destino/{alteracao}/{resposta}', [CorridaMotoristaController::class, 'responderNovoDestino'])
     ->whereNumber('alteracao')

@@ -26,6 +26,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
+use Throwable;
 
 class DespachoCorridaService
 {
@@ -606,6 +607,41 @@ class DespachoCorridaService
     }
 
     /**
+     * O motorista avisa, na tela de cobrança, que o passageiro não pagou a
+     * corrida em dinheiro. A corrida é finalizada e o valor fica em aberto para o
+     * passageiro (PagamentoCorridaService::liquidar), que só pede outra depois de
+     * pagar. Só existe para corrida em dinheiro: o que é pago no app não tem isso.
+     */
+    public function reportarNaoPaga(Motorista $motorista, int $corridaId): Corrida
+    {
+        DB::transaction(function () use ($motorista, $corridaId) {
+            $corrida = Corrida::whereKey($corridaId)->lockForUpdate()->first();
+
+            if ($corrida === null || $corrida->motorista_id !== $motorista->id) {
+                throw new RuntimeException('Corrida não encontrada.', 404);
+            }
+
+            if ($corrida->metodo_pagamento !== 'dinheiro') {
+                throw new RuntimeException('Só uma corrida em dinheiro pode ser reportada como não paga.', 422);
+            }
+
+            if ($corrida->status_corrida !== 'em_andamento') {
+                throw new RuntimeException("A corrida está em '{$corrida->status_corrida}' e só se reporta o não pagamento ao fim da viagem.", 409);
+            }
+
+            $corrida->update(['nao_paga_reportada_em' => now()]);
+        });
+
+        try {
+            return $this->transicionar($motorista, $corridaId, 'finalizar');
+        } catch (Throwable $erro) {
+            Corrida::whereKey($corridaId)->where('status_corrida', 'em_andamento')->update(['nao_paga_reportada_em' => null]);
+
+            throw $erro;
+        }
+    }
+
+    /**
      * Marca a próxima parada pendente (menor ordem) como concluída. A
      * navegação do motorista e o acompanhamento do passageiro passam a
      * apontar para o ponto seguinte.
@@ -960,6 +996,7 @@ class DespachoCorridaService
             'prioritaria' => (bool) ($opcao->produto->prioritario ?? $corrida->produto->prioritario ?? false),
             'metodo_pagamento' => $corrida->metodo_pagamento,
             'negociavel' => $corrida->status_negociacao === 'em_negociacao',
+            'cartao_chamada' => $opcao?->produto?->cartao_chamada ?? $corrida->produto?->cartao_chamada ?? 'classico',
             'minha_proposta' => $this->minhaProposta($corrida),
             'origem' => $origem->endereco,
             'destino' => $destino?->endereco,

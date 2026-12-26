@@ -42,6 +42,7 @@ class Corrida extends Model
         'tempo_inicio',
         'tempo_final',
         'cancelada_em',
+        'nao_paga_reportada_em',
         'distancia_total',
         'valor_estimado_inicial',
         'valor_negociado_final',
@@ -71,6 +72,7 @@ class Corrida extends Model
             'tempo_inicio' => 'datetime',
             'tempo_final' => 'datetime',
             'cancelada_em' => 'datetime',
+            'nao_paga_reportada_em' => 'datetime',
         ];
     }
 
