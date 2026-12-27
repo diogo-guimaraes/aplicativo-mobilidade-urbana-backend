@@ -33,6 +33,9 @@ class CorridaFinanceiro extends Model
         'valor_motorista',
         'valor_liquido_motorista',
         'metodo_pagamento',
+        'valor_recebido_em_maos',
+        'valor_adiantado_plataforma',
+        'troco_online_valor',
     ];
 
     /**
@@ -61,6 +64,9 @@ class CorridaFinanceiro extends Model
             'valor_ajuste_negociado' => 'decimal:2',
             'valor_motorista' => 'decimal:2',
             'valor_liquido_motorista' => 'decimal:2',
+            'valor_recebido_em_maos' => 'decimal:2',
+            'valor_adiantado_plataforma' => 'decimal:2',
+            'troco_online_valor' => 'decimal:2',
         ];
     }
 

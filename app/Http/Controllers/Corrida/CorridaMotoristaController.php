@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Controllers\Motorista\MotoristaCadastroController;
 use App\Models\Motorista;
 use App\Models\MotoristaVeiculo;
+use App\Services\AcordoPagamentoService;
 use App\Services\AlterarCorridaService;
 use App\Services\DespachoCorridaService;
 use App\Services\SimulacaoChamadasService;
@@ -228,11 +229,27 @@ class CorridaMotoristaController extends Controller
         return response()->json($atualizada);
     }
 
-    /**
-     * Corrida em dinheiro que o passageiro não pagou: encerra a corrida e deixa o
-     * valor como débito do passageiro, igual à taxa de cancelamento em aberto.
-     */
-    public function reportarNaoPaga(Request $request, int $corrida): JsonResponse
+    /** Acordo de pagamento: o motorista informa quanto o passageiro pagou em mãos e ele é avisado para confirmar. */
+    public function proporAcordoPagamento(Request $request, int $corrida): JsonResponse
+    {
+        // zero (ou sem o campo): o passageiro não pagou nada; senão, o que ele pagou em mãos
+        $dados = $request->validate(['valor_recebido' => 'nullable|numeric|min:0|max:100000']);
+        $motorista = $this->motoristaDoUsuario($request);
+
+        if ($motorista === null) {
+            return $this->negarPorCadastro();
+        }
+
+        try {
+            $acordo = app(AcordoPagamentoService::class)->propor($motorista, $corrida, (float) ($dados['valor_recebido'] ?? 0));
+        } catch (RuntimeException $excecao) {
+            return response()->json(['message' => $excecao->getMessage()], $this->status($excecao));
+        }
+
+        return response()->json($acordo->paraApp());
+    }
+
+    public function acordoPagamento(Request $request, int $corrida): JsonResponse
     {
         $motorista = $this->motoristaDoUsuario($request);
 
@@ -241,7 +258,44 @@ class CorridaMotoristaController extends Controller
         }
 
         try {
-            $atualizada = $this->despachoCorridaService->reportarNaoPaga($motorista, $corrida);
+            $acordo = app(AcordoPagamentoService::class)->doMotorista($motorista, $corrida);
+        } catch (RuntimeException $excecao) {
+            return response()->json(['message' => $excecao->getMessage()], $this->status($excecao));
+        }
+
+        return response()->json($acordo->paraApp());
+    }
+
+    /** O passageiro ignorou o pedido de confirmação: o motorista explica e a gestão analisa. */
+    public function acordoSemConfirmacao(Request $request, int $corrida): JsonResponse
+    {
+        $dados = $request->validate(['motivo' => 'required|string|min:5|max:500']);
+        $motorista = $this->motoristaDoUsuario($request);
+
+        if ($motorista === null) {
+            return $this->negarPorCadastro();
+        }
+
+        try {
+            $acordo = app(AcordoPagamentoService::class)->semConfirmacao($motorista, $corrida, trim($dados['motivo']));
+        } catch (RuntimeException $excecao) {
+            return response()->json(['message' => $excecao->getMessage()], $this->status($excecao));
+        }
+
+        return response()->json($acordo->paraApp());
+    }
+
+    public function darTrocoOnline(Request $request, int $corrida): JsonResponse
+    {
+        $dados = $request->validate(['valor_recebido' => 'required|numeric|gt:0|max:100000']);
+        $motorista = $this->motoristaDoUsuario($request);
+
+        if ($motorista === null) {
+            return $this->negarPorCadastro();
+        }
+
+        try {
+            $atualizada = $this->despachoCorridaService->darTrocoOnline($motorista, $corrida, (float) $dados['valor_recebido']);
         } catch (RuntimeException $excecao) {
             return response()->json(['message' => $excecao->getMessage()], $this->status($excecao));
         }

@@ -13,6 +13,7 @@ use App\Models\CorridaNegociacoes;
 use App\Models\CorridaOpcao;
 use App\Models\Motorista;
 use App\Models\MotoristaVeiculo;
+use App\Models\MovimentoCredito;
 use App\Models\Passageiro;
 use App\Models\ProdutosCorrida;
 use App\Models\StatusBusca;
@@ -601,44 +602,111 @@ class DespachoCorridaService
         // fora da transação: pode chamar a AbacatePay (estorno)
         if ($atualizada->status_corrida === 'finalizada') {
             $this->pagamento->liquidarSemQuebrar($atualizada);
+            // acordo de pagamento já confirmado: a diferença vira dívida e adiantamento agora
+            try {
+                app(AcordoPagamentoService::class)->aoFinalizarCorrida($atualizada->id);
+            } catch (Throwable $erro) {
+                Log::warning('Acordo de pagamento não aplicado ao finalizar', ['corrida_id' => $atualizada->id, 'erro' => $erro->getMessage()]);
+            }
         }
 
         return $atualizada->fresh(['corrida_destinos', 'corrida_financeiro']);
     }
 
     /**
-     * O motorista avisa, na tela de cobrança, que o passageiro não pagou a
-     * corrida em dinheiro. A corrida é finalizada e o valor fica em aberto para o
-     * passageiro (PagamentoCorridaService::liquidar), que só pede outra depois de
-     * pagar. Só existe para corrida em dinheiro: o que é pago no app não tem isso.
+     * Tela "Valor recebido", opção "Dar troco online": o passageiro entregou mais do
+     * que a corrida custou. O troco sai do saldo do motorista e entra no crédito do
+     * passageiro no app, e a corrida é finalizada.
      */
-    public function reportarNaoPaga(Motorista $motorista, int $corridaId): Corrida
+    public function darTrocoOnline(Motorista $motorista, int $corridaId, float $valorRecebido): Corrida
     {
-        DB::transaction(function () use ($motorista, $corridaId) {
-            $corrida = Corrida::whereKey($corridaId)->lockForUpdate()->first();
+        $valorRecebido = round($valorRecebido, 2);
+        $movimentoId = null;
+        $passageiroId = null;
+        $troco = 0.0;
 
-            if ($corrida === null || $corrida->motorista_id !== $motorista->id) {
-                throw new RuntimeException('Corrida não encontrada.', 404);
+        DB::transaction(function () use ($motorista, $corridaId, $valorRecebido, &$movimentoId, &$passageiroId, &$troco) {
+            [$corrida, $financeiro] = $this->corridaEmDinheiroParaCobrar($motorista, $corridaId);
+            $troco = round($valorRecebido - (float) $financeiro->valor_pago_passageiro, 2);
+
+            if ($troco <= 0.009) {
+                throw new RuntimeException('O valor recebido não passa o valor da corrida: não há troco para devolver.', 422);
             }
 
-            if ($corrida->metodo_pagamento !== 'dinheiro') {
-                throw new RuntimeException('Só uma corrida em dinheiro pode ser reportada como não paga.', 422);
+            if ($corrida->passageiro_id === null) {
+                throw new RuntimeException('Esta corrida não tem um passageiro com conta no app para receber o troco.', 422);
             }
 
-            if ($corrida->status_corrida !== 'em_andamento') {
-                throw new RuntimeException("A corrida está em '{$corrida->status_corrida}' e só se reporta o não pagamento ao fim da viagem.", 409);
+            // trava motorista e passageiro: dois trocos ao mesmo tempo não gastam o mesmo saldo
+            Motorista::whereKey($motorista->id)->lockForUpdate()->first();
+            Passageiro::whereKey($corrida->passageiro_id)->lockForUpdate()->first();
+
+            $saldo = app(CarteiraMotoristaService::class)->saldo($motorista);
+
+            if ($saldo + 0.009 < $troco) {
+                $texto = number_format(max($saldo, 0), 2, ',', '.');
+
+                throw new RuntimeException("Saldo insuficiente para dar o troco online. Seu saldo é R$ {$texto}.", 422);
             }
 
-            $corrida->update(['nao_paga_reportada_em' => now()]);
+            $movimentoId = MovimentoCredito::create([
+                'passageiro_id' => $corrida->passageiro_id,
+                'corrida_id' => null,
+                'valor' => $troco,
+                'descricao' => "Troco online da corrida {$corrida->codigo_corrida}",
+            ])->id;
+            $passageiroId = (int) $corrida->passageiro_id;
+
+            $financeiro->update(['valor_recebido_em_maos' => $valorRecebido, 'troco_online_valor' => $troco]);
+            $corrida->update(['troco_online_em' => now()]);
         });
 
         try {
-            return $this->transicionar($motorista, $corridaId, 'finalizar');
+            $finalizada = $this->transicionar($motorista, $corridaId, 'finalizar');
         } catch (Throwable $erro) {
-            Corrida::whereKey($corridaId)->where('status_corrida', 'em_andamento')->update(['nao_paga_reportada_em' => null]);
+            MovimentoCredito::whereKey($movimentoId)->delete();
+            Corrida::whereKey($corridaId)->where('status_corrida', 'em_andamento')->update(['troco_online_em' => null]);
+            CorridaFinanceiro::where('corrida_id', $corridaId)->update(['valor_recebido_em_maos' => null, 'troco_online_valor' => 0]);
 
             throw $erro;
         }
+
+        try {
+            $texto = number_format($troco, 2, ',', '.');
+            $this->notificarUsuario->executar($passageiroId, 'passageiro', 'Troco online recebido', "O motorista enviou R$ {$texto} de troco da corrida {$finalizada->codigo_corrida} para o seu crédito no app.");
+        } catch (Throwable $erro) {
+            Log::warning('Aviso de troco online não enviado', ['corrida_id' => $corridaId, 'erro' => $erro->getMessage()]);
+        }
+
+        return $finalizada;
+    }
+
+    /**
+     * @return array{0: Corrida, 1: CorridaFinanceiro} corrida e financeiro travados
+     */
+    private function corridaEmDinheiroParaCobrar(Motorista $motorista, int $corridaId): array
+    {
+        $corrida = Corrida::whereKey($corridaId)->lockForUpdate()->first();
+
+        if ($corrida === null || $corrida->motorista_id !== $motorista->id) {
+            throw new RuntimeException('Corrida não encontrada.', 404);
+        }
+
+        if ($corrida->metodo_pagamento !== 'dinheiro') {
+            throw new RuntimeException('Isso só vale para corrida paga em dinheiro, fora do app.', 422);
+        }
+
+        if ($corrida->status_corrida !== 'em_andamento') {
+            throw new RuntimeException("A corrida está em '{$corrida->status_corrida}' e o valor recebido só se informa ao fim da viagem.", 409);
+        }
+
+        $financeiro = CorridaFinanceiro::where('corrida_id', $corrida->id)->lockForUpdate()->first();
+
+        if ($financeiro === null) {
+            throw new RuntimeException('A corrida ainda não tem valores calculados.', 409);
+        }
+
+        return [$corrida, $financeiro];
     }
 
     /**

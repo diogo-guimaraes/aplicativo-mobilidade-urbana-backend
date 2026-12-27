@@ -40,8 +40,10 @@ class GanhosMotoristaService
         if (! $anual) {
             $relacoes = [...$relacoes, 'passageiro:id,name', 'corrida_destinos'];
         }
+        // corrida em dinheiro que o passageiro não pagou já foi paga ao motorista pela plataforma
         $corridas = Corrida::where('motorista_id', $motorista->id)->where('status_corrida', 'finalizada')
-            ->where('status_pagamento', 'pago')->where('tempo_final', '>=', $inicio->utc())->where('tempo_final', '<', $fim->utc())
+            ->where(fn ($pagas) => $pagas->where('status_pagamento', 'pago')->orWhereNotNull('nao_paga_reportada_em'))
+            ->where('tempo_final', '>=', $inicio->utc())->where('tempo_final', '<', $fim->utc())
             ->with($relacoes)->get();
         // Lançamentos de corrida não são uma segunda fonte de crédito: usamos apenas sua composição.
         $snapshots = SaldoMotorista::where('motorista_id', $motorista->id)->whereIn('corrida_id', $corridas->modelKeys())

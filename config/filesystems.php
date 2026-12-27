@@ -37,6 +37,14 @@ return [
             'throw' => true,
         ],
 
+        // áudio das corridas (Central de Segurança): privado, só sai pela rota da gestão
+        'corrida_audios' => [
+            'driver' => 'local',
+            'root' => env('CORRIDA_AUDIOS_ROOT', storage_path('app/private/corrida_audios')),
+            'visibility' => 'private',
+            'throw' => true,
+        ],
+
         'local' => [
             'driver' => 'local',
             'root' => storage_path('app/private'),

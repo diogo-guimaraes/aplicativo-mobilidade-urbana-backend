@@ -30,15 +30,18 @@ class CarteiraMotoristaService
             ->whereIn('corridas.metodo_pagamento', self::PAGOS_NO_APP)
             ->where('corridas.status_pagamento', 'pago')
             ->sum('corrida_financeiros.valor_liquido_motorista');
-        // dinheiro que o passageiro não pagou em mãos e quitou depois pelo app:
-        // o motorista não recebeu nada, então o ganho líquido entra agora
-        $quitadasPeloApp = (float) $this->corridasNaoPagasEmMaos($motorista)
-            ->where('corridas.status_pagamento', 'pago')
-            ->sum('corrida_financeiros.valor_liquido_motorista');
-        // a taxa da plataforma sai só de quem recebeu o dinheiro em mãos
+        // dinheiro que o passageiro não pagou (tudo ou parte): a plataforma paga a
+        // diferença na hora e cobra do passageiro depois
+        $adiantamentos = (float) $this->corridasNaoPagasEmMaos($motorista)
+            ->sum('corrida_financeiros.valor_adiantado_plataforma');
+        // o troco online sai do saldo do motorista e vai para o crédito do passageiro
+        $trocos = (float) $this->corridasFinalizadas($motorista)
+            ->where('corridas.metodo_pagamento', 'dinheiro')
+            ->sum('corrida_financeiros.troco_online_valor');
+        // a taxa da plataforma sai de toda corrida em dinheiro: o que o motorista
+        // recebeu em mãos já inclui a parte dela
         $taxasEmDinheiro = (float) $this->corridasFinalizadas($motorista)
             ->where('corridas.metodo_pagamento', 'dinheiro')
-            ->whereNull('corridas.nao_paga_reportada_em')
             ->sum('corrida_financeiros.taxa_plataforma_valor');
         $sacado = (float) Saque::where('motorista_id', $motorista->id)
             ->whereIn('status', Saque::STATUS_QUE_DESCONTAM)
@@ -49,7 +52,7 @@ class CarteiraMotoristaService
         // gorjeta vai inteira para o motorista, em qualquer forma de pagamento da corrida
         $gorjetas = (float) Gorjeta::where('motorista_id', $motorista->id)->sum('valor');
 
-        return round($creditos + $quitadasPeloApp + $taxasDeCancelamento + $gorjetas - $taxasEmDinheiro - $sacado, 2);
+        return round($creditos + $adiantamentos + $taxasDeCancelamento + $gorjetas - $taxasEmDinheiro - $trocos - $sacado, 2);
     }
 
     /**
@@ -72,11 +75,9 @@ class CarteiraMotoristaService
     public function movimentos(Motorista $motorista, int $limite = 60): array
     {
         $corridas = $this->corridasFinalizadas($motorista)
-            // a não paga em dinheiro só aparece depois que o passageiro quita pelo app
+            // dinheiro entra sempre (taxa da plataforma e o que ela adiantou); o resto só pago
             ->where(fn (Builder $consulta) => $consulta
-                ->where(fn (Builder $emMaos) => $emMaos
-                    ->where('corridas.metodo_pagamento', 'dinheiro')
-                    ->whereNull('corridas.nao_paga_reportada_em'))
+                ->where('corridas.metodo_pagamento', 'dinheiro')
                 ->orWhere('corridas.status_pagamento', 'pago'))
             ->leftJoin('produtos_corridas', 'produtos_corridas.id', '=', 'corridas.produto_id')
             ->orderByDesc('corridas.tempo_final')
@@ -90,31 +91,60 @@ class CarteiraMotoristaService
                 'corrida_financeiros.valor_liquido_motorista',
                 'corrida_financeiros.taxa_plataforma_valor',
                 'corrida_financeiros.valor_pago_passageiro',
+                'corrida_financeiros.valor_recebido_em_maos',
+                'corrida_financeiros.valor_adiantado_plataforma',
                 'produtos_corridas.nome as produto',
             ])
             ->map(function (object $corrida): array {
-                // dinheiro que o passageiro quitou depois pelo app entra como corrida paga no app
-                $quitadaPeloApp = $corrida->nao_paga_reportada_em !== null;
-                $emDinheiro = $corrida->metodo_pagamento === 'dinheiro' && ! $quitadaPeloApp;
+                $emDinheiro = $corrida->metodo_pagamento === 'dinheiro';
+                // o que a plataforma pagou antecipado porque o passageiro não pagou tudo em mãos
+                $adiantado = $emDinheiro && $corrida->nao_paga_reportada_em !== null
+                    ? (float) $corrida->valor_adiantado_plataforma
+                    : 0.0;
 
                 return [
                     'tipo' => $emDinheiro ? 'taxa_dinheiro' : 'corrida',
                     'id' => (int) $corrida->id,
                     'descricao' => (string) ($corrida->produto ?? 'Corrida'),
                     'detalhe' => match (true) {
-                        $quitadaPeloApp => 'Dinheiro não pago · quitada pelo passageiro no app',
+                        $adiantado > 0 => 'Dinheiro · a plataforma pagou R$ '.number_format($adiantado, 2, ',', '.').' que o passageiro não pagou',
                         $emDinheiro => 'Dinheiro · taxa da plataforma',
                         $corrida->metodo_pagamento === 'pix' => 'Pix',
                         default => 'Cartão',
                     },
                     'valor' => round($emDinheiro
-                        ? -1 * (float) $corrida->taxa_plataforma_valor
+                        ? $adiantado - (float) $corrida->taxa_plataforma_valor
                         : (float) $corrida->valor_liquido_motorista, 2),
-                    'recebido_em_maos' => $emDinheiro ? round((float) $corrida->valor_pago_passageiro, 2) : null,
+                    'recebido_em_maos' => $emDinheiro
+                        ? round((float) ($corrida->valor_recebido_em_maos ?? $corrida->valor_pago_passageiro), 2)
+                        : null,
                     'status' => null,
                     'quando' => (string) $corrida->tempo_final,
                 ];
             });
+
+        $trocos = $this->corridasFinalizadas($motorista)
+            ->where('corridas.metodo_pagamento', 'dinheiro')
+            ->where('corrida_financeiros.troco_online_valor', '>', 0)
+            ->orderByDesc('corridas.id')
+            ->limit($limite)
+            ->get([
+                'corridas.id',
+                'corridas.codigo_corrida',
+                'corridas.troco_online_em',
+                'corridas.tempo_final',
+                'corrida_financeiros.troco_online_valor',
+            ])
+            ->map(fn (object $corrida): array => [
+                'tipo' => 'troco_online',
+                'id' => (int) $corrida->id,
+                'descricao' => 'Troco online',
+                'detalhe' => 'Enviado ao passageiro · corrida '.$corrida->codigo_corrida,
+                'valor' => round(-1 * (float) $corrida->troco_online_valor, 2),
+                'recebido_em_maos' => null,
+                'status' => null,
+                'quando' => (string) ($corrida->troco_online_em ?? $corrida->tempo_final),
+            ]);
 
         $cancelamentos = $this->canceladasComTaxa($motorista)
             ->orderByDesc('corridas.id')
@@ -173,7 +203,7 @@ class CarteiraMotoristaService
         // ficou depois dela (o mais novo termina no saldo atual)
         $saldo = $this->saldo($motorista);
 
-        return $corridas->concat($cancelamentos)->concat($gorjetas)->concat($saques)
+        return $corridas->concat($trocos)->concat($cancelamentos)->concat($gorjetas)->concat($saques)
             ->sortByDesc('quando')
             ->take($limite)
             ->values()

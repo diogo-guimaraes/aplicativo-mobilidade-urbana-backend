@@ -124,4 +124,15 @@ class Motorista extends Authenticatable implements JWTSubject
     {
         return $this->hasMany(MotoristaDocumento::class);
     }
+
+    /**
+     * Central de Segurança: quem recebe a corrida e a localização quando o
+     * motorista compartilha.
+     *
+     * @return HasMany<ContatoConfiancaMotorista, $this>
+     */
+    public function contatosDeConfianca(): HasMany
+    {
+        return $this->hasMany(ContatoConfiancaMotorista::class);
+    }
 }

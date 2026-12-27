@@ -26,7 +26,10 @@ class PermissoesGestaoService
         if ($recurso === 'plataforma-lucros') {
             return $consulta || str_ends_with($request->path(), '/sincronizar') ? 'financeiro.consultar' : 'financeiro.conciliar';
         }
-        if (in_array($recurso, ['motoristas-saldo', 'motoristas-ganhos'], true)) {
+        if ($recurso === 'acordos-pagamento') {
+            return $consulta ? 'financeiro.consultar' : 'financeiro.conciliar';
+        }
+        if (in_array($recurso, ['motoristas-saldo', 'motoristas-ganhos', 'pagamentos-por-fora'], true)) {
             return $consulta ? 'financeiro.consultar' : null;
         }
         if ($recurso === 'corridas') {

@@ -3,6 +3,8 @@
 use App\Http\Controllers\Ajuda\TicketsController;
 use App\Http\Controllers\Auth\GestorAutenticacaoController;
 use App\Http\Controllers\Corrida\ChatCorridaController;
+use App\Http\Controllers\Corrida\CorridaAudioController;
+use App\Http\Controllers\Gestao\AcordosPagamentoController;
 use App\Http\Controllers\Gestao\AvataresController;
 use App\Http\Controllers\Gestao\ConfiguracoesController;
 use App\Http\Controllers\Gestao\CorridasController;
@@ -13,6 +15,7 @@ use App\Http\Controllers\Gestao\FotoPerfilController;
 use App\Http\Controllers\Gestao\GanhosMotoristasController;
 use App\Http\Controllers\Gestao\HistoricoCorridaSaldoController;
 use App\Http\Controllers\Gestao\MotoristasOnlineController;
+use App\Http\Controllers\Gestao\PagamentosPorForaController;
 use App\Http\Controllers\Gestao\PlataformaLucrosController;
 use App\Http\Controllers\Gestao\RegrasAcessoController;
 use App\Http\Controllers\Gestao\RegrasDespachoController;
@@ -55,6 +58,10 @@ Route::prefix('gestao')->name('gestao.')->group(function () {
             Route::get('motoristas-ganhos/resumo', [GanhosMotoristasController::class, 'resumo']);
             Route::get('motoristas-ganhos/detalhes', [GanhosMotoristasController::class, 'detalhes']);
             Route::get('motoristas-saldo/{movimentacao}/corrida/mensagens', HistoricoCorridaSaldoController::class)->whereNumber('movimentacao')->name('motoristas-saldo.corrida');
+            Route::get('pagamentos-por-fora', [PagamentosPorForaController::class, 'index'])->name('pagamentos-por-fora.index');
+            Route::get('acordos-pagamento', [AcordosPagamentoController::class, 'index'])->name('acordos-pagamento.index');
+            Route::post('acordos-pagamento/{acordo}/aprovar', [AcordosPagamentoController::class, 'aprovar'])->whereNumber('acordo')->middleware('throttle:30,1');
+            Route::post('acordos-pagamento/{acordo}/recusar', [AcordosPagamentoController::class, 'recusar'])->whereNumber('acordo')->middleware('throttle:30,1');
             Route::get('motoristas-online', [MotoristasOnlineController::class, 'index'])->name('motoristas-online.index');
             Route::get('motoristas-saldo', [SaldoMotoristasController::class, 'index'])->name('motoristas-saldo.index');
             Route::get('motoristas-saldo/{movimentacao}', [SaldoMotoristasController::class, 'show'])->whereNumber('movimentacao')->name('motoristas-saldo.show');
@@ -66,6 +73,8 @@ Route::prefix('gestao')->name('gestao.')->group(function () {
             Route::post('ajuda/tickets', [TicketsController::class, 'store'])->middleware('throttle:10,1');
             Route::get('ajuda/tickets/{ticket}', [TicketsController::class, 'show'])->whereNumber('ticket');
             Route::get('ajuda/tickets/{ticket}/corrida/mensagens', [ChatCorridaController::class, 'historicoTicket'])->whereNumber('ticket');
+            Route::get('ajuda/tickets/{ticket}/corrida/audios', [CorridaAudioController::class, 'indexTicket'])->whereNumber('ticket');
+            Route::get('ajuda/tickets/{ticket}/corrida/audios/{audio}', [CorridaAudioController::class, 'arquivoTicket'])->whereNumber(['ticket', 'audio']);
             Route::get('ajuda/tickets/{ticket}/mensagens', [TicketsController::class, 'mensagens'])->whereNumber('ticket');
             Route::get('ajuda/tickets/{ticket}/mensagens/{mensagem}/anexos/{anexo}', [TicketsController::class, 'anexo'])->whereNumber(['ticket', 'mensagem', 'anexo']);
             Route::post('ajuda/tickets/{ticket}/mensagens', [TicketsController::class, 'enviar'])->whereNumber('ticket')->middleware('throttle:60,1');

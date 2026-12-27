@@ -8,11 +8,13 @@ use App\Http\Controllers\Corrida\BloqueiosUsuariosController;
 use App\Http\Controllers\Corrida\ChatCorridaController;
 use App\Http\Controllers\Corrida\CobrancaCartaoController;
 use App\Http\Controllers\Corrida\CobrancaPixController;
+use App\Http\Controllers\Corrida\CorridaAudioController;
 use App\Http\Controllers\Corrida\CorridaController;
 use App\Http\Controllers\Corrida\CorridaMotoristaController;
 use App\Http\Controllers\Corrida\GorjetaController;
 use App\Http\Controllers\Corrida\MotoristasProximosController;
 use App\Http\Controllers\Corrida\NegociacaoCorridaController;
+use App\Http\Controllers\Motorista\ContatoConfiancaController;
 use App\Http\Controllers\Passageiro\PerfilPassageiroController;
 use Illuminate\Support\Facades\Route;
 
@@ -48,9 +50,24 @@ Route::post('corridas/{corrida}/propostas/{proposta}/recusar', [NegociacaoCorrid
 Route::post('motorista/corridas/{corrida}/{acao}', [CorridaMotoristaController::class, 'transicionar'])
     ->whereIn('acao', ['cheguei', 'iniciar', 'finalizar']);
 Route::post('motorista/corridas/{corrida}/cancelar', [CorridaMotoristaController::class, 'cancelar']);
-Route::post('motorista/corridas/{corrida}/nao-paga', [CorridaMotoristaController::class, 'reportarNaoPaga'])
+// Central de Segurança: a gravação da corrida chega em trechos de poucos minutos
+Route::post('motorista/corridas/{corrida}/audios', [CorridaAudioController::class, 'store'])
     ->whereNumber('corrida')
-    ->middleware('throttle:10,1,corrida-nao-paga');
+    ->middleware('throttle:60,1,corrida-audio');
+Route::get('motorista/contatos-confianca', [ContatoConfiancaController::class, 'index']);
+Route::post('motorista/contatos-confianca', [ContatoConfiancaController::class, 'store'])->middleware('throttle:20,1,contato-confianca');
+Route::delete('motorista/contatos-confianca/{contato}', [ContatoConfiancaController::class, 'destroy'])->whereNumber('contato');
+// acordo de pagamento (corrida em dinheiro não paga, no todo ou em parte): o motorista propõe, o passageiro confirma
+Route::post('motorista/corridas/{corrida}/acordo-pagamento', [CorridaMotoristaController::class, 'proporAcordoPagamento'])
+    ->whereNumber('corrida')
+    ->middleware('throttle:10,1,corrida-acordo-pagamento');
+Route::get('motorista/corridas/{corrida}/acordo-pagamento', [CorridaMotoristaController::class, 'acordoPagamento'])->whereNumber('corrida');
+Route::post('motorista/corridas/{corrida}/acordo-pagamento/sem-confirmacao', [CorridaMotoristaController::class, 'acordoSemConfirmacao'])
+    ->whereNumber('corrida')
+    ->middleware('throttle:10,1,corrida-acordo-sem-confirmacao');
+Route::post('motorista/corridas/{corrida}/troco-online', [CorridaMotoristaController::class, 'darTrocoOnline'])
+    ->whereNumber('corrida')
+    ->middleware('throttle:10,1,corrida-troco-online');
 Route::post('motorista/corridas/{corrida}/confirmar-parada', [CorridaMotoristaController::class, 'confirmarParada']);
 Route::post('motorista/corridas/{corrida}/destino/{alteracao}/{resposta}', [CorridaMotoristaController::class, 'responderNovoDestino'])
     ->whereNumber('alteracao')

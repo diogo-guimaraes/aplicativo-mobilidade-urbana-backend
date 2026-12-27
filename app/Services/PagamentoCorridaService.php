@@ -58,6 +58,12 @@ class PagamentoCorridaService
             return $comTaxa ? round((float) ($financeiro->taxa_cancelamento ?? 0), 2) : 0.0;
         }
 
+        // corrida paga por fora que o motorista reportou: a plataforma já pagou a diferença
+        // ao motorista e é só ela que o passageiro deve (o resto ficou em mãos)
+        if ($corrida->nao_paga_reportada_em !== null) {
+            return round((float) ($financeiro->valor_adiantado_plataforma ?? 0), 2);
+        }
+
         return round((float) ($financeiro->valor_pago_passageiro ?? 0), 2);
     }
 
@@ -177,7 +183,10 @@ class PagamentoCorridaService
 
             if ($corrida->status_pagamento === 'em_aberto') {
                 $corrida->update(['status_pagamento' => 'pago']);
-                $this->avisarMotoristaRecebimento($corrida);
+                // a plataforma já pagou o motorista na hora do aviso: quem quita agora é a dívida com ela
+                if ($corrida->nao_paga_reportada_em === null) {
+                    $this->avisarMotoristaRecebimento($corrida);
+                }
             }
 
             return null;
@@ -524,7 +533,7 @@ class PagamentoCorridaService
     {
         $texto = number_format($valor, 2, ',', '.');
         $corpo = $corrida->nao_paga_reportada_em !== null
-            ? "O motorista informou que a corrida {$corrida->codigo_corrida} não foi paga em dinheiro. Pague R$ {$texto} pelo app para pedir uma nova corrida."
+            ? "O motorista informou que faltou pagar R$ {$texto} da corrida {$corrida->codigo_corrida} em dinheiro. Pague esse valor pelo app para pedir uma nova corrida."
             : "Falta pagar R$ {$texto} da corrida {$corrida->codigo_corrida}. Pague para pedir uma nova corrida.";
         $this->notificarUsuario->executar((int) $corrida->passageiro_id, 'passageiro', 'Pagamento pendente', $corpo);
     }
