@@ -185,7 +185,8 @@ class CorridaMotoristaController extends Controller
         }
 
         try {
-            $atualizada = $this->despachoCorridaService->transicionar($motorista, $corrida, $acao);
+            // pin / ultimos_digitos_telefone: a Verificação com PIN, só olhada ao iniciar
+            $atualizada = $this->despachoCorridaService->transicionar($motorista, $corrida, $acao, $request->only(['pin', 'ultimos_digitos_telefone']));
         } catch (RuntimeException $excecao) {
             return response()->json(['message' => $excecao->getMessage()], $this->status($excecao));
         }
@@ -365,7 +366,7 @@ class CorridaMotoristaController extends Controller
 
     private function status(RuntimeException $excecao): int
     {
-        return in_array($excecao->getCode(), [403, 404, 409, 422], true)
+        return in_array($excecao->getCode(), [403, 404, 409, 422, 423], true)
             ? (int) $excecao->getCode()
             : 422;
     }

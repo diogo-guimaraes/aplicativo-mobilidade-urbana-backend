@@ -14,6 +14,7 @@ use App\Http\Controllers\Corrida\CorridaMotoristaController;
 use App\Http\Controllers\Corrida\GorjetaController;
 use App\Http\Controllers\Corrida\MotoristasProximosController;
 use App\Http\Controllers\Corrida\NegociacaoCorridaController;
+use App\Http\Controllers\Corrida\VerificacaoPinController;
 use App\Http\Controllers\Motorista\ContatoConfiancaController;
 use App\Http\Controllers\Passageiro\PerfilPassageiroController;
 use Illuminate\Support\Facades\Route;
@@ -54,6 +55,10 @@ Route::post('motorista/corridas/{corrida}/cancelar', [CorridaMotoristaController
 Route::post('motorista/corridas/{corrida}/audios', [CorridaAudioController::class, 'store'])
     ->whereNumber('corrida')
     ->middleware('throttle:60,1,corrida-audio');
+// Central de Segurança > Verificação com PIN (passageiro e motorista)
+Route::get('seguranca/pin', [VerificacaoPinController::class, 'show']);
+Route::put('seguranca/pin', [VerificacaoPinController::class, 'update']);
+
 Route::get('motorista/contatos-confianca', [ContatoConfiancaController::class, 'index']);
 Route::post('motorista/contatos-confianca', [ContatoConfiancaController::class, 'store'])->middleware('throttle:20,1,contato-confianca');
 Route::delete('motorista/contatos-confianca/{contato}', [ContatoConfiancaController::class, 'destroy'])->whereNumber('contato');

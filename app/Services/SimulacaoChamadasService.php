@@ -48,6 +48,9 @@ class SimulacaoChamadasService
 
     private const CHAVE_EVENTOS = 'simulacao_chamadas.eventos';
 
+    // marca o "parar": rodadas que ainda estavam a caminho (ou de outra aba) não criam mais nada
+    private const CHAVE_PARADA = 'simulacao_chamadas.parada';
+
     private const CHAVE_NIVEL = 'simulacao_chamadas.nivel_demanda';
 
     // quantas regiões quentes ao mesmo tempo, no máximo
@@ -138,6 +141,8 @@ class SimulacaoChamadasService
     public function preparar(int $motoristasOnline, ?int $motoristaFocoId = null, ?string $cenario = null, ?string $nivelDemanda = null): array
     {
         $this->exigirAmbienteDeTeste();
+
+        Cache::forget(self::CHAVE_PARADA);
 
         if (isset(self::NIVEIS_DE_DEMANDA[$nivelDemanda])) {
             Cache::put(self::CHAVE_NIVEL, $nivelDemanda, now()->addHours(6));
@@ -241,7 +246,7 @@ class SimulacaoChamadasService
      * pela cidade e refaz o dinâmico na hora, sem esperar o agendador.
      *
      * @param  int  $quantidade  teto de pedidos novos por rodada
-     * @return array{criadas: int, falhas: int, rodada: int, expirados: int, cancelados: int}
+     * @return array{criadas: int, falhas: int, rodada: int, expirados: int, cancelados: int, parada: bool}
      */
     public function rodada(int $quantidade, ?int $motoristaFocoId = null, int $focoPercentual = 35, int $vidaDoPedidoMin = 2): array
     {
@@ -250,6 +255,11 @@ class SimulacaoChamadasService
         $cidade = $this->cidade();
         $config = DinamicaCidade::query()->where('cidade_id', $cidade->id)->first()
             ?? throw new RuntimeException('Inicie a simulação antes de pedir uma rodada.');
+
+        // o "parar" já foi dado: esta rodada chegou atrasada e não cria nada
+        if (Cache::has(self::CHAVE_PARADA)) {
+            return ['criadas' => 0, 'falhas' => 0, 'rodada' => (int) Cache::get(self::CHAVE_RODADA, 0), 'expirados' => 0, 'cancelados' => 0, 'parada' => true];
+        }
 
         Cache::add(self::CHAVE_RODADA, 0, now()->addHours(6));
         $numero = (int) Cache::increment(self::CHAVE_RODADA);
@@ -344,15 +354,24 @@ class SimulacaoChamadasService
 
         $this->dinamica->recalcularCidade($config);
 
+        // o "parar" chegou no meio da rodada: o que ela acabou de criar sai junto
+        if (Cache::has(self::CHAVE_PARADA)) {
+            $cancelados += $this->cancelarTodosOsPedidosAbertos();
+
+            return ['criadas' => $criadas, 'falhas' => $falhas, 'rodada' => $numero, 'expirados' => $expirados, 'cancelados' => $cancelados, 'parada' => true];
+        }
+
         // a fila de prioridade anda: concorrentes respondem e a vez passa adiante
         app(FilaDespachoService::class)->avancarAbertas();
 
-        return ['criadas' => $criadas, 'falhas' => $falhas, 'rodada' => $numero, 'expirados' => $expirados, 'cancelados' => $cancelados];
+        return ['criadas' => $criadas, 'falhas' => $falhas, 'rodada' => $numero, 'expirados' => $expirados, 'cancelados' => $cancelados, 'parada' => false];
     }
 
     /**
-     * Cancela os pedidos da simulação que ainda esperam motorista, encerra os
-     * eventos e devolve a frota inteira da massa para online.
+     * Para tudo: cancela TODO pedido que ainda espera motorista (da simulação ou
+     * de passageiro de verdade), fecha as chamadas que estavam tocando, encerra os
+     * eventos e devolve a frota inteira da massa para online. A marca de parada
+     * faz rodadas atrasadas (ou de outra aba aberta) não criarem pedidos novos.
      *
      * @return array{cancelados: int}
      */
@@ -360,20 +379,9 @@ class SimulacaoChamadasService
     {
         $this->exigirAmbienteDeTeste();
 
-        $ids = Corrida::query()
-            ->whereIn('status_corrida', ['solicitada', 'em_busca'])
-            ->whereNull('motorista_id')
-            ->whereIn('passageiro_id', DB::table('passageiros')->where('email', 'like', '%'.self::DOMINIO)->select('id'))
-            ->pluck('id');
+        Cache::put(self::CHAVE_PARADA, now()->timestamp, now()->addHours(6));
 
-        foreach ($ids->chunk(500) as $lote) {
-            Corrida::query()->whereIn('id', $lote)->update([
-                'status_corrida' => 'cancelada',
-                'cancelada_em' => now(),
-                'cancelado_por' => 'passageiro',
-                'motivo_cancelamento' => 'Simulação encerrada',
-            ]);
-        }
+        $cancelados = $this->cancelarTodosOsPedidosAbertos();
 
         Cache::forget(self::CHAVE_EVENTOS);
 
@@ -393,7 +401,71 @@ class SimulacaoChamadasService
             $this->dinamica->recalcularCidade($config);
         }
 
-        return ['cancelados' => $ids->count()];
+        return ['cancelados' => $cancelados];
+    }
+
+    /**
+     * Cancela todo pedido sem motorista (solicitado ou em busca) e fecha as
+     * chamadas que ainda tocavam. Os da simulação saem em lote; os de passageiro
+     * de verdade passam pelo cancelamento normal (aviso, estorno). Repete até não
+     * sobrar nenhum, porque um pedido pode entrar enquanto este roda.
+     */
+    private function cancelarTodosOsPedidosAbertos(): int
+    {
+        $total = 0;
+
+        for ($volta = 0; $volta < 5; $volta++) {
+            $abertos = Corrida::query()
+                ->whereIn('status_corrida', ['solicitada', 'em_busca'])
+                ->whereNull('motorista_id')
+                ->get(['id', 'passageiro_id']);
+
+            if ($abertos->isEmpty()) {
+                break;
+            }
+
+            $simulados = DB::table('passageiros')
+                ->whereIn('id', $abertos->pluck('passageiro_id')->unique())
+                ->where('email', 'like', '%'.self::DOMINIO)
+                ->pluck('id')
+                ->flip();
+
+            $daSimulacao = $abertos->filter(fn (Corrida $c) => $simulados->has($c->passageiro_id))->pluck('id');
+
+            foreach ($daSimulacao->chunk(500) as $lote) {
+                // a guarda no próprio update: quem acabou de ser aceito não é cancelado
+                $total += Corrida::query()
+                    ->whereIn('id', $lote)
+                    ->whereIn('status_corrida', ['solicitada', 'em_busca'])
+                    ->whereNull('motorista_id')
+                    ->update([
+                        'status_corrida' => 'cancelada',
+                        'cancelada_em' => now(),
+                        'cancelado_por' => 'passageiro',
+                        'motivo_cancelamento' => 'Simulação encerrada',
+                    ]);
+            }
+
+            foreach ($abertos->reject(fn (Corrida $c) => $simulados->has($c->passageiro_id)) as $real) {
+                try {
+                    app(DespachoCorridaService::class)->cancelar($real->id, 'passageiro', (int) $real->passageiro_id, 'Pedido encerrado pela gestão');
+                    $total++;
+                } catch (RuntimeException) {
+                    // aceito ou cancelado no meio do caminho: já não está mais esperando
+                }
+            }
+        }
+
+        // nenhuma vez fica tocando para um pedido que não existe mais
+        DB::table('chamadas_despacho')->whereNull('resultado')->update([
+            'resultado' => 'descartada',
+            'resolvida_em' => now(),
+            'updated_at' => now(),
+        ]);
+
+        Avisar::semQuebrar(new CorridasDisponiveisAlteradas);
+
+        return $total;
     }
 
     /**

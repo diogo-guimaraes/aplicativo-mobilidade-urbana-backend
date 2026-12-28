@@ -322,3 +322,51 @@ it('exige iniciar a simulação antes da primeira rodada', function () {
     expect(fn () => app(SimulacaoChamadasService::class)->rodada(10))
         ->toThrow(RuntimeException::class, 'Inicie a simulação');
 });
+
+it('parar cancela também o pedido de passageiro de verdade e fecha as chamadas que tocavam', function () {
+    $servico = app(SimulacaoChamadasService::class);
+    $servico->preparar(2);
+    $servico->rodada(10);
+
+    // um dos pedidos passa a ser de um passageiro de verdade
+    $corrida = Corrida::query()->where('status_corrida', 'solicitada')->firstOrFail();
+    DB::table('passageiros')->where('id', $corrida->passageiro_id)->update(['email' => 'real@exemplo.com']);
+
+    DB::table('chamadas_despacho')->insert([
+        'corrida_id' => $corrida->id,
+        'motorista_id' => (int) DB::table('status_buscas')->value('motorista_id'),
+        'posicao' => 1,
+        'rodada' => 1,
+        'pontuacao' => 1,
+        'chamada_em' => now(),
+        'expira_em' => now()->addSeconds(30),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $resultado = $servico->parar();
+
+    expect($resultado['cancelados'])->toBeGreaterThan(0)
+        ->and(Corrida::query()->whereIn('status_corrida', ['solicitada', 'em_busca'])->whereNull('motorista_id')->count())->toBe(0)
+        ->and($corrida->fresh()->status_corrida)->toBe('cancelada')
+        ->and(DB::table('chamadas_despacho')->whereNull('resultado')->count())->toBe(0)
+        ->and($servico->situacao()['pedidos_abertos'])->toBe(0);
+});
+
+it('uma rodada que chega depois do parar não cria pedido nenhum', function () {
+    $servico = app(SimulacaoChamadasService::class);
+    $servico->preparar(2);
+    $servico->rodada(10);
+    $servico->parar();
+
+    $atrasada = $servico->rodada(50);
+
+    expect($atrasada['parada'])->toBeTrue()
+        ->and($atrasada['criadas'])->toBe(0)
+        ->and(Corrida::query()->where('status_corrida', 'solicitada')->count())->toBe(0);
+
+    // iniciar de novo libera a simulação
+    $servico->preparar(2);
+
+    expect($servico->rodada(10)['parada'])->toBeFalse();
+});

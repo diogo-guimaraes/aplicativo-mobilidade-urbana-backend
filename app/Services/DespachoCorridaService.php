@@ -557,12 +557,20 @@ class DespachoCorridaService
         'motorista' => ['aceita', 'motorista_chegou'],
     ];
 
-    public function transicionar(Motorista $motorista, int $corridaId, string $acao): Corrida
+    /**
+     * @param  array{pin?: mixed, ultimos_digitos_telefone?: mixed}  $verificacao  o que o motorista digitou (só vale ao iniciar)
+     */
+    public function transicionar(Motorista $motorista, int $corridaId, string $acao, array $verificacao = []): Corrida
     {
         $regra = self::TRANSICOES[$acao] ?? null;
 
         if ($regra === null) {
             throw new RuntimeException('Ação desconhecida.', 422);
+        }
+
+        // Verificação com PIN: o erro conta fora da transação, para não sumir no rollback
+        if ($regra['para'] === 'em_andamento') {
+            app(VerificacaoPinService::class)->conferirAoIniciar($motorista, $corridaId, $verificacao);
         }
 
         $atualizada = DB::transaction(function () use ($motorista, $corridaId, $regra) {
@@ -597,7 +605,13 @@ class DespachoCorridaService
             }
 
             if ($regra['para'] === 'motorista_chegou') {
-                $this->notificarPassageiro($corrida, 'Seu motorista chegou', 'Encontre '.$this->carroDaCorrida($corrida).' no embarque.');
+                $aviso = 'Encontre '.$this->carroDaCorrida($corrida).' no embarque.';
+
+                if ($corrida->pin_verificacao !== null && $corrida->pin_verificado_em === null) {
+                    $aviso .= " Seu código de verificação é {$corrida->pin_verificacao}: informe ao motorista.";
+                }
+
+                $this->notificarPassageiro($corrida, 'Seu motorista chegou', $aviso);
             }
 
             if ($regra['para'] === 'finalizada') {

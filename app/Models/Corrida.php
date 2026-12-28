@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\VerificacaoPinService;
 use Database\Factories\CorridaFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -13,6 +14,34 @@ class Corrida extends Model
 {
     /** @use HasFactory<CorridaFactory> */
     use HasFactory;
+
+    /**
+     * O PIN só sai do servidor para o passageiro (ver CorridaController): o
+     * motorista recebe a corrida sem ele e precisa ouvi-lo do passageiro.
+     *
+     * @var list<string>
+     */
+    protected $hidden = ['pin_verificacao', 'pin_tentativas', 'pin_verificado_com'];
+
+    protected static function booted(): void
+    {
+        // todo aceite (despacho, Negocia, pagamento, compartilhada) passa por
+        // aqui: sorteia o código se passageiro ou motorista pediram a verificação
+        static::saving(function (Corrida $corrida) {
+            if ($corrida->motorista_id === null) {
+                $corrida->pin_verificacao = null;
+                $corrida->pin_tentativas = 0;
+                $corrida->pin_verificado_em = null;
+                $corrida->pin_verificado_com = null;
+
+                return;
+            }
+
+            if ($corrida->isDirty('status_corrida') && $corrida->status_corrida === 'aceita') {
+                app(VerificacaoPinService::class)->prepararNoAceite($corrida);
+            }
+        });
+    }
 
     // embarque + no máximo 2 paradas + destino (regra do produto)
     public const MAX_PARADAS = 2;
@@ -75,6 +104,7 @@ class Corrida extends Model
             'cancelada_em' => 'datetime',
             'nao_paga_reportada_em' => 'datetime',
             'troco_online_em' => 'datetime',
+            'pin_verificado_em' => 'datetime',
         ];
     }
 

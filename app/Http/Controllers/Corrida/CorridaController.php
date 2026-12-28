@@ -28,6 +28,7 @@ use App\Services\ReputacaoService;
 use App\Services\ResolverTarifaService;
 use App\Services\SimularCorridaNegociadaService;
 use App\Services\SolicitarCorridaService;
+use App\Services\VerificacaoPinService;
 use App\Support\ImagemDoAvatar;
 use App\Support\PerfilLogado;
 use Carbon\Carbon;
@@ -289,6 +290,21 @@ class CorridaController extends Controller
         return response()->json($atualizada);
     }
 
+    /**
+     * Verificação com PIN: os dois lados sabem se o código está pendente, mas só
+     * o passageiro recebe o número (o motorista o ouve dele).
+     */
+    private function exporPin(Corrida $corrida, bool $comoMotorista): void
+    {
+        $pendente = app(VerificacaoPinService::class)->pendente($corrida);
+
+        $corrida->setAttribute('pin_pendente', $pendente);
+
+        if ($pendente && ! $comoMotorista) {
+            $corrida->setAttribute('codigo_pin', $corrida->pin_verificacao);
+        }
+    }
+
     public function minhaCorridaAtual(Request $request): JsonResponse
     {
         $dados = $request->validate([
@@ -329,6 +345,7 @@ class CorridaController extends Controller
         }
 
         $this->reduzirNomes($corrida);
+        $this->exporPin($corrida, $comoMotorista);
 
         // na compartilhada não há carência: depois do aceite, sair tem taxa
         if ($corrida->status_corrida === 'aceita' && $corrida->tempo_aceite !== null && $corrida->sala_compartilhada_id === null) {
@@ -644,6 +661,7 @@ class CorridaController extends Controller
         }
 
         $this->reduzirNomes($encontrada);
+        $this->exporPin($encontrada, $encontrada->motorista_id !== null && $encontrada->motorista_id === PerfilLogado::motorista($request)?->id);
 
         return response()->json($encontrada);
     }
