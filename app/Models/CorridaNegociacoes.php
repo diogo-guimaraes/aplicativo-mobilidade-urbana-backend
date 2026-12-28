@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
@@ -47,6 +48,22 @@ class CorridaNegociacoes extends Model
             'valor_passageiro' => 'float',
             'expira_em' => 'datetime',
         ];
+    }
+
+    /**
+     * Propostas que o passageiro ainda pode escolher, em corridas que seguem
+     * esperando motorista: enquanto houver uma, o motorista não é chamado.
+     *
+     * @param  Builder<CorridaNegociacoes>  $consulta
+     */
+    public function scopeEsperandoPassageiro(Builder $consulta): void
+    {
+        $consulta->where('corrida_negociacoes.status', 'pendente')
+            ->where('corrida_negociacoes.expira_em', '>', now())
+            ->whereExists(fn ($corrida) => $corrida->from('corridas')
+                ->whereColumn('corridas.id', 'corrida_negociacoes.corrida_id')
+                ->where('corridas.status_corrida', 'solicitada')
+                ->whereNull('corridas.motorista_id'));
     }
 
     public function valendo(): bool

@@ -191,6 +191,25 @@ class DespachoCorridaService
             $corridas->load(['negociacoes' => fn ($proposta) => $proposta->where('motorista_id', $motorista->id)]);
         }
 
+        // com uma proposta do Negocia esperando o passageiro, nada toca para ele
+        // (as propostas dele já vieram carregadas acima)
+        $esperandoPassageiro = $corridas->contains(fn (Corrida $corrida) => $corrida->relationLoaded('negociacoes')
+            && $corrida->negociacoes->contains(fn (CorridaNegociacoes $proposta) => $proposta->valendo()));
+
+        // a vez que ele já tinha passa adiante, sem pesar contra
+        if ($esperandoPassageiro && $vezes->isNotEmpty()) {
+            foreach ($vezes as $corridaId => $vez) {
+                $fila->descartar($vez);
+                $corridaDaVez = $corridas->firstWhere('id', $corridaId);
+
+                if ($corridaDaVez !== null) {
+                    $fila->garantirVez($corridaDaVez);
+                }
+            }
+
+            $vezes = collect();
+        }
+
         $reputacoes = $this->reputacoesDosPassageiros($corridas);
         $raios = $this->raiosDasTarifas($corridas);
         $grupo = app(GrupoCompartilhadoService::class);
@@ -248,12 +267,12 @@ class DespachoCorridaService
         // `tocando`: a chamada está com este motorista (sem fila, todas estão).
         // As outras só aparecem na lista de solicitações.
         $porId = $corridas->keyBy('id');
-        $ofertas = $ofertas->map(function (array $oferta) use ($filaAtiva, $fila, $vezes, $porId) {
+        $ofertas = $ofertas->map(function (array $oferta) use ($filaAtiva, $fila, $vezes, $porId, $esperandoPassageiro) {
             $corrida = $porId->get($oferta['corrida_id']);
-            $oferta['tocando'] = ! $filaAtiva
+            $oferta['tocando'] = ! $esperandoPassageiro && (! $filaAtiva
                 || $corrida === null
                 || ! $fila->seguePelaFila($corrida)
-                || $vezes->has($oferta['corrida_id']);
+                || $vezes->has($oferta['corrida_id']));
 
             return $oferta;
         });

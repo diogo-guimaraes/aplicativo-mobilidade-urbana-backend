@@ -743,3 +743,26 @@ it('aceitar uma corrida normal cancela as propostas do Negocia que o motorista t
     expect(CorridaNegociacoes::find($propostaCarlos)->status)->toBe('cancelada')
         ->and(CorridaNegociacoes::find($propostaAna)->status)->toBe('pendente');
 });
+
+it('enquanto o passageiro não responde, nada toca para o motorista; recusada ou vencida, volta a tocar', function () {
+    $motorista = negMotorista();
+    $primeira = negPedir(negPassageiro());
+    negPropor($motorista, $primeira)->assertSuccessful();
+    $segunda = negPedir(Passageiro::factory()->create(['name' => 'Outra Pessoa']));
+
+    $tocando = fn () => app(DespachoCorridaService::class)->ofertasPara($motorista->fresh())
+        ->where('tocando', true)->pluck('corrida_id')->all();
+
+    expect($tocando())->toBe([]);
+
+    // passageiro recusou
+    CorridaNegociacoes::query()->update(['status' => 'recusada']);
+    expect($tocando())->toContain($segunda->id);
+
+    // proposta de novo valendo e depois vencida pelo tempo
+    CorridaNegociacoes::query()->update(['status' => 'pendente', 'expira_em' => now()->addSeconds(20)]);
+    expect($tocando())->toBe([]);
+
+    Carbon::setTestNow(now()->addSeconds(21));
+    expect($tocando())->toContain($segunda->id);
+});

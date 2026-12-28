@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Events\CorridasDisponiveisAlteradas;
 use App\Models\Corrida;
+use App\Models\CorridaNegociacoes;
 use App\Models\DinamicaCidade;
 use App\Support\Avisar;
 use App\Support\GradeHexagonal;
@@ -365,8 +366,8 @@ class FilaDespachoService
 
     /**
      * Candidatos da corrida, do melhor para o pior. Entra quem está online, dentro
-     * do raio de busca, livre (sem corrida, sem outra chamada tocando, fora da
-     * pausa) e acima dos filtros mínimos da gestão.
+     * do raio de busca, livre (sem corrida, sem outra chamada tocando, sem
+     * proposta do Negocia esperando o passageiro, fora da pausa) e acima dos filtros mínimos da gestão.
      *
      * @param  array<string, int|float>  $regras
      * @param  list<int>  $excluidos
@@ -405,6 +406,9 @@ class FilaDespachoService
             // uma chamada por vez para cada motorista
             ->whereNotExists(fn ($consulta) => $consulta->from('chamadas_despacho as a')
                 ->whereColumn('a.motorista_id', 's.motorista_id')->whereNull('a.resultado')->where('a.expira_em', '>', $agora))
+            // esperando o passageiro responder a uma proposta do Negocia
+            ->whereNotIn('s.motorista_id', CorridaNegociacoes::query()->esperandoPassageiro()
+                ->whereNotNull('motorista_id')->select('motorista_id'))
             // recusou ou deixou passar há pouco: descansa antes da próxima
             ->when($pausa > 0, fn ($consulta) => $consulta->whereNotExists(fn ($sub) => $sub->from('chamadas_despacho as p')
                 ->whereColumn('p.motorista_id', 's.motorista_id')
